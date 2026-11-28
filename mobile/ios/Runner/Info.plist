@@ -66,5 +66,15 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Доступ к вашему местоположению требуется для записи GPS-данных во время поездки.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Доступ к вашему местоположению требуется для записи GPS-данных в фоновом режиме.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Доступ к акселерометру и гироскопу требуется для анализа плавности вождения.</string>
 </dict>
 </plist>
