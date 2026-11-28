@@ -9,26 +9,24 @@
 
 ## 1. API Contract Matrix
 
-### Authentication (Yandex ID OAuth 2.0 + Guest Mode + Credentials)
+### Authentication (Guest Mode + Credentials Login/Register — MVP)
 
 | Endpoint | Method | Auth | Request | Response | Mobile Use |
 |---|---|---|---|---|---|
 | `/api/v1/auth/guest` | POST | None | `{}` | `{token, user_id, car_id, is_guest, name}` | Guest session creation |
 | `/api/v1/auth/register` | POST | Optional Bearer (guest merge) | `{login, password, guest_id?}` | `{token, user_id, name, is_guest}` | Register new user (login/password) |
 | `/api/v1/auth/login` | POST | Optional Bearer (guest merge) | `{login, password, guest_id?}` | `{token, user_id, name, is_guest}` | Login existing user (login/password) |
-| `/api/v1/auth/yandex/login` | GET/POST | Optional Bearer (guest merge) | — | `{url: "https://oauth.yandex.ru/authorize?..."}` | Initiate Yandex OAuth flow |
-| `/api/v1/auth/yandex/callback` | GET | None | `code`, `state` (Yandex) | HTML bridge (web) or JSON (mobile, see Section 6) | OAuth redirect destination |
 | `/api/v1/auth/me` | GET | Bearer JWT | — | `{token, user_id, name, car_id, is_guest}` | Verify active session / refresh token |
-| `/api/v1/auth/handshake` | POST | None | `{device_id, preferred_car_id?}` | `{token, user_id, car_id, is_new_user, is_guest}` | Mobile device fingerprint → guest token (alternative to `/guest`) |
 
-**Key Auth Facts:**
+**Key Auth Facts (MVP Scope):**
 - Tokens are JWT-based (`Bearer <token>` in `Authorization: Bearer` header)
 - Guest mode is fully supported: auto-create guest on first launch via `/api/v1/auth/guest`
 - **Credentials auth** (`/register` + `/login`): Login is 5–15 ASCII letters only; password is 8–15 characters; 4 failures within 5 min → 300s lockout (429 with Retry-After header)
-- **Yandex OAuth:** On mobile, use system WebAuthenticationSession (iOS `ASWebAuthenticationSession`, Android Chrome Custom Tabs via `flutter_web_auth_2`). See Section 6 for exact flow.
-- **Guest merge:** Pass existing guest Bearer token to `/api/v1/auth/register`, `/api/v1/auth/login`, or `/api/v1/auth/yandex/login`; server transfers all trips and balances atomically, marks guest `merged_into` = target ID
+- **Guest merge:** Pass existing guest Bearer token to `/api/v1/auth/register` or `/api/v1/auth/login`; server transfers all trips and balances atomically, marks guest `merged_into` = target ID
 - Tokens persist in OS secure storage (Keychain on iOS, Encrypted SharedPreferences on Android)
 - `/api/v1/auth/me` also refreshes the token (returns a fresh JWT)
+
+**Note:** Yandex ID OAuth is NOT included in the mobile MVP. Web PWA retains full OAuth support; mobile authentication is Guest + Credentials only.
 
 ---
 
@@ -739,10 +737,7 @@ final authProvider = AsyncNotifierProvider<AuthNotifier, AuthSession?>(
 ### Routing (go_router)
 
 ```dart
-// Deep link handling for Yandex OAuth callback
-// Custom scheme: com.autoxak.mobile://oauth-callback?code=...&state=...
-// Also handle standard https:// redirect if backend supports it
-
+// Core app navigation
 GoRouter(
   routes: [
     GoRoute(path: '/', builder: (ctx, state) => DashboardPage()),
@@ -751,10 +746,7 @@ GoRouter(
     GoRoute(path: '/trip/summary', builder: (ctx, state) => SummaryPage()),
     GoRoute(path: '/garage', builder: (ctx, state) => GaragePage()),
     GoRoute(path: '/history', builder: (ctx, state) => HistoryPage()),
-    GoRoute(
-      path: '/oauth-callback',
-      builder: (ctx, state) => OAuthCallbackPage(state.extra as OAuthResult)
-    ),
+    GoRoute(path: '/analytics', builder: (ctx, state) => AnalyticsPage()),
   ],
   redirect: (ctx, state) {
     // Redirect unauthenticated → /auth
@@ -883,93 +875,11 @@ class AppTheme {
 
 ---
 
-## 6. Minimal Backend Adjustments
+## 6. Mobile Authentication (MVP): Guest + Credentials Only
 
-## 6. OAuth Protection: Mobile + Web Coexistence (No Regression)
+**Scope:** Mobile MVP uses only Guest mode and Login/Register endpoints. Yandex ID OAuth is not included in mobile MVP scope.
 
-**Current Flow (Web PWA):**
-- Yandex OAuth redirects to `https://autoxak.ru/api/v1/auth/yandex/callback?code=...&state=...`
-- Backend returns HTML bridge that sets JWT in localStorage + redirects to `/`
-
-**Why the previous design was broken:**
-Two fatal errors, now corrected:
-1. Appending `&redirect_uri=com.autoxak.mobile://oauth-callback` to the Yandex authorize URL causes Yandex to reject the request (unregistered / duplicate `redirect_uri`) and the HTTPS callback at `/api/v1/auth/yandex/callback` is never reached.
-2. Returning `200 OK` JSON from `/api/v1/auth/yandex/callback` for mobile does nothing — `ASWebAuthenticationSession` / Chrome Custom Tabs only close and hand control back to Flutter when they receive an **HTTP `302` redirect** to the registered custom scheme URI.
-
-**Correct Design: State-Marked Redirect + Short-Lived Exchange Code**
-
-**Zero changes to:**
-- `YANDEX_REDIRECT_URI` env var (stays `https://autoxak.ru/api/v1/auth/yandex/callback`)
-- Yandex Console registered redirect URIs
-- Web PWA login path (HTML bridge returned unchanged when `state.client` is absent)
-
-**New backend additions (minimal, additive):**
-- `state` JWT gains optional `client: "mobile"` claim
-- When `state.client == "mobile"`: after Yandex code exchange + guest merge, store a short-lived (60 s) single-use `exchange_code` (UUID) in Redis (with in-memory dict fallback when Redis is absent for tests), then respond with **HTTP `302 Found`** to `com.autoxak.mobile://oauth-callback?code=<exchange_code>`
-- New endpoint: `POST /api/v1/auth/mobile/exchange` — accepts `{"code": "<exchange_code>"}`, redeems single-use code, returns `{token, user_id, car_id, is_guest, name}` over HTTPS. JWT never appears in OS URL/app-switcher logs.
-
-**Exact Mobile Flow (5 Steps):**
-```
-Mobile app:
-  1. POST /api/v1/auth/yandex/login
-     Headers: Authorization: Bearer <guest_token>  (optional, for guest merge)
-     → Backend embeds client="mobile" and guest_id in signed state JWT
-     → Returns: {url: "https://oauth.yandex.ru/authorize?client_id=...
-                       &redirect_uri=https://autoxak.ru/api/v1/auth/yandex/callback
-                       &state=eyJ...client:mobile..."}
-     NOTE: redirect_uri points to the HTTPS backend — unchanged from web flow
-
-  2. Mobile opens flutter_web_auth_2.authenticate(url, callbackUrlScheme: "com.autoxak.mobile")
-     → System browser / Chrome Custom Tabs opens Yandex authorization page
-
-  3. User logs in with Yandex
-     → Yandex redirects to: https://autoxak.ru/api/v1/auth/yandex/callback?code=...&state=eyJ...
-     → Backend decodes state JWT → sees client="mobile"
-     → Completes Yandex code exchange, resolves user, runs guest merge
-     → Stores exchange_code = UUID (60 s TTL) in Redis/memory mapped to {token, user_id, ...}
-     → Returns HTTP 302 → com.autoxak.mobile://oauth-callback?code=<exchange_code>
-
-  4. flutter_web_auth_2 intercepts the 302 custom scheme redirect
-     → System browser closes, control returns to Flutter
-     → Flutter receives callbackUrl = "com.autoxak.mobile://oauth-callback?code=<exchange_code>"
-
-  5. Flutter calls:
-     POST /api/v1/auth/mobile/exchange
-     Body: {"code": "<exchange_code>"}
-     → Backend redeems single-use code (deletes from store immediately)
-     → Returns: {token, user_id, car_id, is_guest, name}
-     → Flutter stores JWT in flutter_secure_storage (Keychain/EncryptedSharedPreferences)
-     → Navigate to dashboard
-```
-
-**Exact Web PWA Flow (unchanged):**
-```
-Web PWA:
-  1. POST /api/v1/auth/yandex/login (no Bearer token, no guest merge)
-     → Backend embeds no client field in state JWT
-     → Returns: {url: "https://oauth.yandex.ru/authorize?...&state=eyJ..."}
-
-  2. PWA navigates to Yandex authorize URL
-
-  3. User logs in with Yandex
-     → Yandex redirects to: https://autoxak.ru/api/v1/auth/yandex/callback?code=...&state=eyJ...
-     → Backend decodes state JWT → sees no client field (web path)
-     → Returns existing HTML bridge (sets localStorage, redirects to /)
-
-  4. Session.js restores session → dashboard
-```
-
-**Security properties:**
-- JWT never appears in a URL, OS URL log, or app switcher
-- Exchange code is UUID, single-use, expires in 60 s
-- Redis unavailability (dev/test): in-memory dict fallback with the same TTL semantics
-- Guest merge is atomic at step 3 (inside the Yandex callback handler, same as today)
-
-**New endpoint summary:**
-
-| Endpoint | Method | Auth | Request | Response |
-|---|---|---|---|---|
-| `/api/v1/auth/mobile/exchange` | POST | None | `{"code": "<exchange_code>"}` | `{token, user_id, car_id, is_guest, name}` |
+**Web PWA OAuth Unchanged:** Existing web PWA retains full Yandex ID OAuth support. No changes required to backend OAuth flow for web; mobile simply does not use it.
 
 ---
 
@@ -1028,7 +938,6 @@ Trip finalized while offline → Payload saved to pending_trips → User sees "S
 class AppEnvironment {
   static const flavor = 'dev';
   static const backendUrl = 'http://localhost:8000';
-  static const yandexClientId = '';  // Disabled for demo
   static const enableDemoSimulator = true;
 }
 ```
@@ -1039,7 +948,6 @@ class AppEnvironment {
 class AppEnvironment {
   static const flavor = 'prod';
   static const backendUrl = 'https://autoxak.ru';
-  static const yandexClientId = '[PROD_CLIENT_ID]';
   static const enableDemoSimulator = false;
 }
 ```
@@ -1072,13 +980,14 @@ flutter build appbundle --release --dart-define=FLAVOR=prod
 - **Deliverables:**
   - Flutter project init with Riverpod + go_router + Drift + Dio
   - `pubspec.yaml` with all dependencies (locked versions)
-  - Flavors config (dev/prod) in `build.gradle` + `.xcconfig`
+  - Flavors config (dev/prod) via `--dart-define=FLAVOR`
   - Secure storage setup (flutter_secure_storage)
-  - Typed DTOs (freezed, json_serializable) for all API responses
-  - Auth repository + OAuth flow (flutter_web_auth_2 integration)
-  - Guest mode & session merge logic
-  - Unit tests for auth (mocked API)
-  - **Files:** ~15 new dart/kotlin/swift files, 2000+ lines total
+  - Typed DTOs (freezed, json_serializable) for auth/session responses
+  - Auth repository: Guest mode, Login, Register, session verify (`/me`)
+  - Guest-to-account merge logic (pass Bearer guest token on login/register)
+  - Brute-force lockout handling (parse `Retry-After` from 429 responses)
+  - Unit tests for auth (mocked API, brute-force lockout, guest merge)
+  - **Files:** ~15 new dart files, 2000+ lines total
 
 ### Milestone 2 — Native Sensor Pipeline, Background Services & SQLite Queue
 - **Deliverables:**
@@ -1306,6 +1215,20 @@ Once approved ("Approved, proceed to Milestone 1"), implementation will begin wi
 
 ---
 
-**Document Status:** v1.2 — All issues from Phase 0 Reviews v1.1 and v1.2 addressed  
-**Last Updated:** Phase 0 Review v1.2  
-**Next Step:** Explicit "Approved, proceed to Milestone 1" required from user
+## Revision Log — Scope Correction (v1.3)
+
+### Yandex ID OAuth Removed from Mobile MVP (v1.3 — NEW)
+- **Previous scope (v1.2):** Full OAuth2 flow with flutter_web_auth_2, exchange code, mobile callback handler
+- **v1.3 scope:** **Yandex ID OAuth is NOT included in mobile MVP**
+- **Rationale:** MVP focuses on robust offline recording and Guest + Credentials auth. OAuth adds complexity (flutter_web_auth_2 dependency, state management, testing burden). Web PWA retains full OAuth support; mobile authentication is Guest mode + Login/Register only.
+- **Backend unchanged:** Web PWA OAuth routes (`/api/v1/auth/yandex/login`, `/yandex/callback`) remain fully functional for browser. No backend changes required. Mobile simply does not expose these flows in the UI.
+- **Mobile auth endpoints used:** `/api/v1/auth/guest`, `/api/v1/auth/login`, `/api/v1/auth/register`, `/api/v1/auth/me`
+- **Affected doc sections:** 
+  - Section 1: Auth API contract simplified (removed Yandex OAuth endpoints)
+  - Section 4: Routing simplified (removed OAuth callback handler)
+  - Section 6: Entire section replaced with note that mobile OAuth is out of scope
+  - Milestone 1: OAuth removed, focus on Guest + Credentials
+
+---
+
+## Revision Log — Phase 0 Review Fixes (v1.2)
