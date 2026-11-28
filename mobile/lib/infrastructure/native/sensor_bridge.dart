@@ -1,8 +1,12 @@
 /// Dart sensor bridge for native platform channel communication
 /// Receives sensor data from Android/iOS and emits typed events
+library;
+
 import 'dart:async';
+
 import 'package:flutter/services.dart';
-import '../models/sensor_reading.dart';
+
+import '../../domain/models/sensor_reading.dart';
 
 class SensorBridge {
   static const methodChannel = MethodChannel('com.autoxak.mobile/sensors');
@@ -90,17 +94,23 @@ class SensorEvent {
     final telemetryData = List<Map<String, dynamic>>.from(map['telemetry'] ?? []);
 
     return SensorEvent(
-      gpsPoints: gpsData.map((p) => GpsPoint.fromJson(p)).toList(),
-      motionPoints: motionData.map((p) => MotionPoint.fromJson(p)).toList(),
-      telemetryPoints: telemetryData.map((p) => TelemetryPoint.fromJson(p)).toList(),
+      gpsPoints: gpsData
+          .map((p) => GpsPoint.fromJson(Map<String, dynamic>.from(p)))
+          .toList(),
+      motionPoints: motionData
+          .map((p) => MotionPoint.fromJson(Map<String, dynamic>.from(p)))
+          .toList(),
+      telemetryPoints: telemetryData
+          .map((p) => TelemetryPoint.fromJson(Map<String, dynamic>.from(p)))
+          .toList(),
       batchTimestampMs: map['batchTimestampMs'] as int,
     );
   }
 
   Map<String, dynamic> toMap() => {
-    'gps': gpsPoints.map((p) => p.toJson()).toList(),
-    'motion': motionPoints.map((p) => p.toJson()).toList(),
-    'telemetry': telemetryPoints.map((p) => p.toJson()).toList(),
-    'batchTimestampMs': batchTimestampMs,
-  };
+        'gps': gpsPoints.map((p) => p.toJson()).toList(),
+        'motion': motionPoints.map((p) => p.toJson()).toList(),
+        'telemetry': telemetryPoints.map((p) => p.toJson()).toList(),
+        'batchTimestampMs': batchTimestampMs,
+      };
 }

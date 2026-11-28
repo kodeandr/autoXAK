@@ -1,176 +1,179 @@
 /// Sensor data models matching backend schemas from app/schemas/recordings.py
-/// and app/models/telemetry.py
-import 'package:freezed_annotation/freezed_annotation.dart';
+/// and app/models/telemetry.py — plain Dart, no codegen required.
+library;
 
-part 'sensor_reading.freezed.dart';
-part 'sensor_reading.g.dart';
-
-/// GPS point (1 Hz nominal)
+/// GPS point (1 Hz nominal).
 /// Matches app/schemas/recordings.py:GPSPoint
-@freezed
-class GpsPoint with _$GpsPoint {
-  const factory GpsPoint({
-    required int timestampMs,
-    required double latitude,
-    required double longitude,
-    double? speedMps,
-    double? accuracyM,
-    required String speedSource, // "gps", "derived", "missing"
-    double? altitudeM,
-    double? altitudeAccuracyM,
-    double? headingDeg,
-    double? speedAccuracyMps,
-  }) = _GpsPoint;
+class GpsPoint {
+  final int timestampMs;
+  final double latitude;
+  final double longitude;
+  final double? speedMps;
+  final double? accuracyM;
+  final String speedSource; // "gps", "derived", "missing"
+  final double? altitudeM;
+  final double? altitudeAccuracyM;
+  final double? headingDeg;
+  final double? speedAccuracyMps;
 
-  factory GpsPoint.fromJson(Map<String, dynamic> json) =>
-      _$GpsPointFromJson(json);
+  const GpsPoint({
+    required this.timestampMs,
+    required this.latitude,
+    required this.longitude,
+    this.speedMps,
+    this.accuracyM,
+    required this.speedSource,
+    this.altitudeM,
+    this.altitudeAccuracyM,
+    this.headingDeg,
+    this.speedAccuracyMps,
+  });
+
+  factory GpsPoint.fromJson(Map<String, dynamic> json) => GpsPoint(
+        timestampMs: (json['timestamp_ms'] as num).toInt(),
+        latitude: (json['latitude'] as num).toDouble(),
+        longitude: (json['longitude'] as num).toDouble(),
+        speedMps: (json['speed_mps'] as num?)?.toDouble(),
+        accuracyM: (json['accuracy_m'] as num?)?.toDouble(),
+        speedSource: json['speed_source'] as String,
+        altitudeM: (json['altitude_m'] as num?)?.toDouble(),
+        altitudeAccuracyM: (json['altitude_accuracy_m'] as num?)?.toDouble(),
+        headingDeg: (json['heading_deg'] as num?)?.toDouble(),
+        speedAccuracyMps: (json['speed_accuracy_mps'] as num?)?.toDouble(),
+      );
+
+  Map<String, dynamic> toJson() {
+    final m = <String, dynamic>{
+      'timestamp_ms': timestampMs,
+      'latitude': latitude,
+      'longitude': longitude,
+      'speed_mps': speedMps,
+      'accuracy_m': accuracyM,
+      'speed_source': speedSource,
+      // Backend drops null optional fields to preserve legacy wire hashes.
+      if (altitudeM != null) 'altitude_m': altitudeM,
+      if (altitudeAccuracyM != null) 'altitude_accuracy_m': altitudeAccuracyM,
+      if (headingDeg != null) 'heading_deg': headingDeg,
+      if (speedAccuracyMps != null) 'speed_accuracy_mps': speedAccuracyMps,
+    };
+    return m;
+  }
 }
 
-/// Motion point (50 Hz nominal)
+/// Motion point (50 Hz nominal).
 /// Matches app/schemas/recordings.py:MotionPoint
-@freezed
-class MotionPoint with _$MotionPoint {
-  const factory MotionPoint({
-    required int timestampMs,
-    double? eventTimestampMs,
-    double? ax, // m/s² (includes gravity)
-    double? ay,
-    double? az,
-    double? gx, // degrees/s
-    double? gy,
-    double? gz,
-    required bool accelerationIncludesGravity,
-    double? intervalMs,
-  }) = _MotionPoint;
+class MotionPoint {
+  final int timestampMs;
+  final double? eventTimestampMs;
+  final double? ax; // m/s² (includes gravity)
+  final double? ay;
+  final double? az;
+  final double? gx; // degrees/s
+  final double? gy;
+  final double? gz;
+  final bool accelerationIncludesGravity;
+  final double? intervalMs;
 
-  factory MotionPoint.fromJson(Map<String, dynamic> json) =>
-      _$MotionPointFromJson(json);
+  const MotionPoint({
+    required this.timestampMs,
+    this.eventTimestampMs,
+    this.ax,
+    this.ay,
+    this.az,
+    this.gx,
+    this.gy,
+    this.gz,
+    required this.accelerationIncludesGravity,
+    this.intervalMs,
+  });
+
+  factory MotionPoint.fromJson(Map<String, dynamic> json) => MotionPoint(
+        timestampMs: (json['timestamp_ms'] as num).toInt(),
+        eventTimestampMs: (json['event_timestamp_ms'] as num?)?.toDouble(),
+        ax: (json['ax'] as num?)?.toDouble(),
+        ay: (json['ay'] as num?)?.toDouble(),
+        az: (json['az'] as num?)?.toDouble(),
+        gx: (json['gx'] as num?)?.toDouble(),
+        gy: (json['gy'] as num?)?.toDouble(),
+        gz: (json['gz'] as num?)?.toDouble(),
+        accelerationIncludesGravity:
+            json['acceleration_includes_gravity'] as bool? ?? true,
+        intervalMs: (json['interval_ms'] as num?)?.toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'timestamp_ms': timestampMs,
+        'event_timestamp_ms': eventTimestampMs,
+        'ax': ax,
+        'ay': ay,
+        'az': az,
+        'gx': gx,
+        'gy': gy,
+        'gz': gz,
+        'acceleration_includes_gravity': accelerationIncludesGravity,
+        'interval_ms': intervalMs,
+      };
 }
 
-/// Legacy telemetry point (from /api/v1/telemetry/session)
+/// Legacy telemetry point (POST /api/v1/telemetry/session).
 /// Matches app/models/telemetry.py:TelemetryPoint
-@freezed
-class TelemetryPoint with _$TelemetryPoint {
-  const factory TelemetryPoint({
-    required double t, // seconds since trip start
-    double? ax,
-    double? ay,
-    double? az,
-    double? gx,
-    double? gy,
-    double? gz,
-    double? speed,
-    double? lat,
-    double? lon,
-  }) = _TelemetryPoint;
+class TelemetryPoint {
+  final double t; // seconds since trip start
+  final double? ax;
+  final double? ay;
+  final double? az;
+  final double? gx;
+  final double? gy;
+  final double? gz;
+  final double? speed; // m/s (from GPS)
+  final double? lat;
+  final double? lon;
+
+  const TelemetryPoint({
+    required this.t,
+    this.ax,
+    this.ay,
+    this.az,
+    this.gx,
+    this.gy,
+    this.gz,
+    this.speed,
+    this.lat,
+    this.lon,
+  });
 
   factory TelemetryPoint.fromJson(Map<String, dynamic> json) =>
-      _$TelemetryPointFromJson(json);
+      TelemetryPoint(
+        t: (json['t'] as num).toDouble(),
+        ax: (json['ax'] as num?)?.toDouble(),
+        ay: (json['ay'] as num?)?.toDouble(),
+        az: (json['az'] as num?)?.toDouble(),
+        gx: (json['gx'] as num?)?.toDouble(),
+        gy: (json['gy'] as num?)?.toDouble(),
+        gz: (json['gz'] as num?)?.toDouble(),
+        speed: (json['speed'] as num?)?.toDouble(),
+        lat: (json['lat'] as num?)?.toDouble(),
+        lon: (json['lon'] as num?)?.toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        't': t,
+        'ax': ax,
+        'ay': ay,
+        'az': az,
+        'gx': gx,
+        'gy': gy,
+        'gz': gz,
+        'speed': speed,
+        'lat': lat,
+        'lon': lon,
+      };
 }
 
-/// Vehicle recording context
-@freezed
-class RecordingVehicle with _$RecordingVehicle {
-  const factory RecordingVehicle({
-    required String userId,
-    required String vehicleId,
-    String? make,
-    String? model,
-    int? year,
-    String? transmission,
-    String? fuelType, // "gasoline", "diesel", "unknown"
-    double? massKg,
-    double? displacementL,
-    bool? turbo,
-    required int createdAt, // ms since epoch
-    required int updatedAt,
-  }) = _RecordingVehicle;
-
-  factory RecordingVehicle.fromJson(Map<String, dynamic> json) =>
-      _$RecordingVehicleFromJson(json);
-}
-
-/// Active trip metadata (single recording session)
-@freezed
-class ActiveTrip with _$ActiveTrip {
-  const factory ActiveTrip({
-    required String sessionId,
-    required String userId,
-    required String carId,
-    required int startedAtMs, // monotonic elapsed ms (trip start)
-    required int startedAtWallMs, // wall clock ms (for pause detection)
-    @Default(0) int accumulatedActiveMs,
-    required int lastCheckpointMs,
-    @Default(0.0) double liveDistanceKm,
-    @Default(0) int liveHarshStarts,
-    @Default(0) int liveHarshBrakes,
-    @Default(0) int liveBumpsCount,
-    required int createdAt,
-  }) = _ActiveTrip;
-
-  factory ActiveTrip.fromJson(Map<String, dynamic> json) =>
-      _$ActiveTripFromJson(json);
-}
-
-/// Immutable telemetry chunk (append-only)
-@freezed
-class ActiveTripChunk with _$ActiveTripChunk {
-  const factory ActiveTripChunk({
-    required String sessionId,
-    required int sequence,
-    required String telemetryStream, // JSON array of TelemetryPoint
-    required String gpsSamples, // JSON array of GPSPoint
-    required String motionSamples, // JSON array of MotionPoint
-    required int minTimestampMs,
-    required int maxTimestampMs,
-    required int pointCount,
-    required int createdAt,
-  }) = _ActiveTripChunk;
-
-  factory ActiveTripChunk.fromJson(Map<String, dynamic> json) =>
-      _$ActiveTripChunkFromJson(json);
-}
-
-/// Completed trip awaiting upload (pending sync)
-@freezed
-class PendingTrip with _$PendingTrip {
-  const factory PendingTrip({
-    required String sessionId,
-    required String userId,
-    required String carId,
-    required int startedAtMs,
-    required int endedAtMs,
-    required int createdAt,
-    String? telemetryStream, // JSON for v1 endpoint
-    String? gpsSamples,
-    String? motionSamples,
-    required String endReason, // "user", "interrupted", "duration_limit"
-    required String status, // "PENDING", "UPLOADING", "SYNCED", "FAILED_PERMANENT"
-    @Default(0) int uploadAttempts,
-    String? lastError,
-    int? lastAttemptAt,
-    String? serverResult, // JSON of ExtendedTripCalculationResult
-  }) = _PendingTrip;
-
-  factory PendingTrip.fromJson(Map<String, dynamic> json) =>
-      _$PendingTripFromJson(json);
-}
-
-/// v2 API chunk for chunked upload
-@freezed
-class PendingChunk with _$PendingChunk {
-  const factory PendingChunk({
-    required String sessionId,
-    required int sequence,
-    required String payloadHash, // SHA-256 of {gps, motion}
-    String? gpsSamples,
-    String? motionSamples,
-    int? minTimestampMs,
-    int? maxTimestampMs,
-    required int createdAt,
-    @Default("PENDING") String status, // "PENDING", "UPLOADED", "ACKNOWLEDGED"
-  }) = _PendingChunk;
-
-  factory PendingChunk.fromJson(Map<String, dynamic> json) =>
-      _$PendingChunkFromJson(json);
+extension _NumX on num? {
+  double? toDooubleSafe() {
+    final v = this;
+    if (v == null) return null;
+    return v.toDouble();
+  }
 }

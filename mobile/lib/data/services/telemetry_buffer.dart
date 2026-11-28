@@ -78,12 +78,9 @@ class TelemetryBuffer {
     await _db.insertChunk(chunk);
 
     // Update active_trip last checkpoint
-    await (_db.update(_db.activeTrip)
-          ..where((t) => t.sessionId.equals(sessionId)))
-        .write(ActiveTripCompanion(
-          lastCheckpointMs: Value(now),
-          accumulatedActiveMs: Value(now), // updated externally if needed
-        ));
+    await _db.updateActiveTrip({
+      'last_checkpoint_ms': now,
+    }, sessionId);
 
     // Clear ALL buffers (critical for RAM bounds)
     _telemetryBuffer.clear();
