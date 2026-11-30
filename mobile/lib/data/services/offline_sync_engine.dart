@@ -235,9 +235,12 @@ class OfflineSyncEngine {
               detail: 'Session expired; re-authenticate');
         }
         if (code == 409) {
-          // Conflict: inspect server state to decide.
-          final inspect = await _inspect409(tripId, sequence, payloadHash);
-          return inspect;
+          // 409 always means the server already has a different payload for this
+          // sequence (server returns 200 + duplicate:true when hashes match).
+          // No further inspection is possible from GET /api/v2/trips/{id}
+          // (that endpoint returns no chunk list). Treat as permanent mismatch.
+          return ChunkUploadResult(SyncOutcome.failedPermanent,
+              detail: 'chunk $sequence: immutable hash mismatch on server (409)');
         }
         if (code == 400 || code == 422) {
           return ChunkUploadResult(SyncOutcome.failedPermanent,
@@ -257,42 +260,6 @@ class OfflineSyncEngine {
     }
     return const ChunkUploadResult(SyncOutcome.retryLater,
         detail: 'exhausted attempts');
-  }
-
-  /// On 409, compare server-side chunk state with the local payload hash.
-  Future<ChunkUploadResult> _inspect409(
-      String tripId, int sequence, String payloadHash) async {
-    try {
-      final tripDetails = await _apiV2.getTripDetails(tripId);
-      // Inspect the trip details to understand the conflict
-      final serverChunks = tripDetails['chunks'] as List?;
-
-      if (serverChunks != null && serverChunks.isNotEmpty) {
-        // Look for this sequence
-        for (final chunk in serverChunks) {
-          if (chunk['sequence'] == sequence) {
-            // Server chunk exists for this sequence
-            final serverHash = chunk['payload_hash'] as String?;
-            if (serverHash == payloadHash) {
-              // Same hash: already uploaded successfully
-              return const ChunkUploadResult(SyncOutcome.synced,
-                  detail: 'duplicate chunk already on server');
-            } else {
-              // Different hash: immutable chunks conflict
-              return ChunkUploadResult(SyncOutcome.failedPermanent,
-                  detail: 'hash mismatch (server=$serverHash, local=$payloadHash)');
-            }
-          }
-        }
-      }
-
-      // Chunk not found on server despite 409; likely a transient state
-      return const ChunkUploadResult(SyncOutcome.retryLater,
-          detail: '409 inspection: chunk not found on server, retry');
-    } on DioException {
-      return const ChunkUploadResult(SyncOutcome.retryLater,
-          detail: '409 inspection failed; retry');
-    }
   }
 
   // ── v2 trip completion ────────────────────────────────────────

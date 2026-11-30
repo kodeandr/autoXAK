@@ -326,7 +326,7 @@ void main() {
       expect(pendingTrip?.uploadAttempts, 1);
     });
 
-    test('handles 409 conflict and distinguishes duplicate from mismatch', () async {
+    test('handles 409 conflict — always permanent mismatch (server 200+duplicate for same hash)', () async {
       const sessionId = 'trip-409';
       const userId = 'user-003';
       const carId = 'car-003';
@@ -356,7 +356,7 @@ void main() {
       );
       await db.insertPendingChunk(chunk);
 
-      // Mock createTrip succeeds
+      // createTrip succeeds
       when(() => apiV2.createTrip(
         tripId: any(named: 'tripId'),
         startedAtMs: any(named: 'startedAtMs'),
@@ -364,7 +364,7 @@ void main() {
         device: any(named: 'device'),
       )).thenAnswer((_) async => {'trip_id': sessionId});
 
-      // Mock uploadChunk 409
+      // uploadChunk returns 409 — means server has different payload for sequence 0
       when(() => apiV2.uploadChunk(
         tripId: sessionId,
         sequence: 0,
@@ -375,43 +375,15 @@ void main() {
         response: Response(
           requestOptions: RequestOptions(path: '/api/v2/trips/$sessionId/chunks/0'),
           statusCode: 409,
+          data: {'detail': 'Chunk sequence already contains different data'},
         ),
       ));
 
-      // Mock getTripDetails to show duplicate chunk with same hash
-      when(() => apiV2.getTripDetails(sessionId))
-          .thenAnswer((_) async => {
-            'trip_id': sessionId,
-            'chunks': [
-              {
-                'sequence': 0,
-                'payload_hash': 'hash-abc123',
-              }
-            ]
-          });
-
-      // After duplicate resolution, completeTrip and submitSession are called
-      when(() => apiV2.completeTrip(
-        tripId: sessionId,
-        endedAtMs: any(named: 'endedAtMs'),
-        chunkCount: any(named: 'chunkCount'),
-        endReason: any(named: 'endReason'),
-      )).thenAnswer((_) async => {'trip_id': sessionId, 'status': 'completed'});
-
-      when(() => apiV1.submitSession(
-        sessionId: sessionId,
-        userId: userId,
-        carId: carId,
-        telemetryStream: any(named: 'telemetryStream'),
-        rawRecording: any(named: 'rawRecording'),
-      )).thenAnswer((_) async => {'score': 90, 'distance': 8.0});
-
       await engine.sync();
 
-      // 409 with same hash is treated as duplicate/success → trip synced
+      // 409 always = immutable hash mismatch → FAILED_PERMANENT
       final pendingTrip = await db.getPendingTrip(sessionId);
-      expect(pendingTrip?.status, 'SYNCED');
-      expect(pendingTrip?.serverResult, isNotNull);
+      expect(pendingTrip?.status, 'FAILED_PERMANENT');
     });
 
     test('preserves server_result in pending_trips after sync', () async {
@@ -533,16 +505,40 @@ void main() {
       );
       await db.insertActiveTrip(activeTrip);
 
-      // Add a chunk
+      // Add a chunk with real GPS/motion payloads
+      final gpsJson = jsonEncode([
+        {
+          'timestamp_ms': tripCreatedAt,
+          'latitude': 55.7558,
+          'longitude': 37.6173,
+          'speed_mps': 12.5,
+          'accuracy_m': 4.0,
+          'speed_source': 'gps',
+        }
+      ]);
+      final motionJson = jsonEncode([
+        {
+          'timestamp_ms': tripCreatedAt,
+          'event_timestamp_ms': 0.0,
+          'ax': 0.5,
+          'ay': 0.2,
+          'az': 9.81,
+          'gx': 1.0,
+          'gy': 0.0,
+          'gz': 0.0,
+          'acceleration_includes_gravity': true,
+          'interval_ms': 20.0,
+        }
+      ]);
       final chunk = ActiveTripChunkRow(
         sessionId: sessionId,
         sequence: 0,
         telemetryStream: jsonEncode([]),
-        gpsSamples: jsonEncode([]),
-        motionSamples: jsonEncode([]),
+        gpsSamples: gpsJson,
+        motionSamples: motionJson,
         minTimestampMs: tripCreatedAt,
         maxTimestampMs: tripCreatedAt + 60000,
-        pointCount: 100,
+        pointCount: 2,
         createdAt: tripCreatedAt,
       );
       await db.insertChunk(chunk);
@@ -559,10 +555,19 @@ void main() {
       expect(pendingTrip?.endReason, 'interrupted');
       expect(pendingTrip?.status, 'PENDING');
 
-      // Verify chunks were converted to pending_chunks
+      // Verify chunks were converted to pending_chunks with data preserved
       final pendingChunks = await db.getPendingChunksForTrip(sessionId);
       expect(pendingChunks.length, 1);
       expect(pendingChunks[0].sequence, 0);
+      // Hash is computed, not empty
+      expect(pendingChunks[0].payloadHash, isNotEmpty);
+      // GPS + motion payloads survived the conversion (no data loss)
+      expect(pendingChunks[0].gpsSamples, gpsJson);
+      expect(pendingChunks[0].motionSamples, motionJson);
+
+      // Hash is deterministic: same input → same hash
+      final otherChunks = await db.getPendingChunksForTrip(sessionId);
+      expect(otherChunks[0].payloadHash, pendingChunks[0].payloadHash);
     });
 
     test('cleans up stale trip with no chunks', () async {

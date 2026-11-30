@@ -84,10 +84,12 @@ class RecordingForegroundService : Service() {
             sendEventToDart(event)
         }
         sensorCollector!!.start()
+        isServiceRecording = true
     }
 
     private fun stopRecording() {
         Log.d(TAG, "Stopping sensor collection")
+        isServiceRecording = false
 
         sensorCollector?.stop()
         sensorCollector = null
@@ -126,7 +128,7 @@ class RecordingForegroundService : Service() {
     private fun sendEventToDart(event: Map<String, Any>) {
         // Dispatch on main thread to reach EventChannel
         mainHandler.post {
-            companion.eventSink?.success(event)
+            eventSink?.success(event)
         }
         Log.d(TAG, "Sensor event dispatched: ${event.keys}")
     }
@@ -144,6 +146,7 @@ class RecordingForegroundService : Service() {
         const val ACTION_STOP = "com.autoxak.mobile.STOP_RECORDING"
         const val EXTRA_SESSION_ID = "session_id"
 
+        @Volatile private var isServiceRecording = false
         private var eventSink: EventChannel.EventSink? = null
 
         fun setEventSink(sink: EventChannel.EventSink?) {
@@ -151,10 +154,8 @@ class RecordingForegroundService : Service() {
             Log.d("RecordingService", "Event sink set to ${if (sink != null) "active" else "null"}")
         }
 
-        fun isRecording(): Boolean {
-            // Could be queried from active service instance; for now, check if eventSink is active
-            return eventSink != null
-        }
+        /** True only while the service is actively collecting sensor data. */
+        fun isRecording(): Boolean = isServiceRecording
 
         fun startService(context: Context, sessionId: String) {
             val intent = Intent(context, RecordingForegroundService::class.java).apply {

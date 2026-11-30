@@ -4,7 +4,9 @@
 /// - If trip >= 12h old: finalize as interrupted or clean up if empty
 library;
 
-import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import '../datasources/local/app_database.dart';
 
@@ -15,8 +17,7 @@ class CrashRecoveryManager {
   CrashRecoveryManager(this._db);
 
   /// Check for recoverable session on app launch.
-  /// Returns a recoverable ActiveTripRow if < 12h old and has chunks.
-  /// Finalizes or cleans up old trips (>= 12h).
+  /// Returns the ActiveTripRow if < 12h old; finalizes or cleans up otherwise.
   Future<ActiveTripRow?> checkForRecoverableSession() async {
     final activeTrip = await _db.getAnyActiveTrip();
     if (activeTrip == null) return null;
@@ -25,29 +26,27 @@ class CrashRecoveryManager {
     final ageMs = now - activeTrip.createdAt;
 
     if (ageMs < recoveryWindowMs) {
-      // Recoverable: trip is fresh
       return activeTrip;
     } else {
-      // Stale: finalize or clean up
       await _finalizeStaleTrip(activeTrip);
       return null;
     }
   }
 
-  /// Get the chunk count for a recoverable trip (before resuming).
+  /// Chunk count for a recoverable trip (before the caller decides to resume).
   Future<int> getRecoverableChunkCount(String sessionId) async {
     return _db.countChunksForTrip(sessionId);
   }
 
   /// Finalize a stale trip (>= 12h old):
-  /// - Move persisted chunks to pending_trips with end_reason='interrupted'
-  /// - Or delete if no chunks
+  /// - If it has chunks: convert them to pending_chunks (with computed SHA-256)
+  ///   and create a pending_trip with end_reason='interrupted' so the sync engine
+  ///   can upload them. No data is silently lost.
+  /// - If empty: clean up without creating a pending_trip.
   Future<void> _finalizeStaleTrip(ActiveTripRow trip) async {
     final chunks = await _db.getChunksForTrip(trip.sessionId);
 
     if (chunks.isNotEmpty) {
-      // Convert active_trip_chunks to pending_chunks and pending_trip
-      // with end_reason = 'interrupted'
       final now = DateTime.now().millisecondsSinceEpoch;
 
       final pendingTrip = PendingTripRow(
@@ -63,19 +62,24 @@ class CrashRecoveryManager {
         endReason: 'interrupted',
         status: 'PENDING',
         uploadAttempts: 0,
-        lastError: 'Recovered from crash after ${(now - trip.createdAt) ~/ 1000}s',
+        lastError:
+            'Recovered from crash after ${(now - trip.createdAt) ~/ 1000}s',
         lastAttemptAt: null,
         serverResult: null,
       );
-
       await _db.insertPendingTrip(pendingTrip);
 
-      // Convert active_trip_chunks to pending_chunks
+      // Convert each active chunk to a pending chunk with a proper SHA-256 hash
+      // so the sync engine can verify idempotency on upload.
       for (final activeChunk in chunks) {
+        final hash = _computeChunkHash(
+          activeChunk.gpsSamples,
+          activeChunk.motionSamples,
+        );
         final pendingChunk = PendingChunkRow(
           sessionId: activeChunk.sessionId,
           sequence: activeChunk.sequence,
-          payloadHash: '', // Will be computed on sync
+          payloadHash: hash,
           gpsSamples: activeChunk.gpsSamples,
           motionSamples: activeChunk.motionSamples,
           minTimestampMs: activeChunk.minTimestampMs,
@@ -87,8 +91,20 @@ class CrashRecoveryManager {
       }
     }
 
-    // Clean up active_trip and its chunks
+    // Clean up active_trip and its chunks (data is now in pending_* tables)
     await _db.deleteActiveTrip(trip.sessionId);
     await _db.deleteChunksForTrip(trip.sessionId);
+  }
+
+  /// Compute a stable SHA-256 hash of the chunk payload JSON.
+  /// Mirrors the client-side hash used by ChunkBuilder so the sync engine
+  /// can detect duplicates before retrying uploads.
+  static String _computeChunkHash(String gpsSamplesJson, String motionSamplesJson) {
+    // Reconstruct the canonical payload map and hash its JSON representation.
+    final gps = jsonDecode(gpsSamplesJson) as List;
+    final motion = jsonDecode(motionSamplesJson) as List;
+    final payload = {'gps': gps, 'motion': motion};
+    final bytes = utf8.encode(jsonEncode(payload));
+    return sha256.convert(bytes).toString();
   }
 }
