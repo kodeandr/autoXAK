@@ -11,6 +11,7 @@ class SensorStreamManager: NSObject, CLLocationManagerDelegate {
     private let operationQueue = OperationQueue()
 
     private var isRecording = false
+    var isCurrentlyRecording: Bool { return isRecording }
     private var tripStartWallClockMs: Int64 = 0
     private var lastGpsUpdateMs: Int64 = 0
     private let GPS_INTERVAL_MS: Int64 = 1000

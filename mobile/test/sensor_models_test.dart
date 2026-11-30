@@ -1,4 +1,6 @@
 /// Unit tests for sensor models, buffer, chunk hashing
+library;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/domain/models/sensor_reading.dart';
 import 'package:mobile/data/services/chunk_builder.dart';

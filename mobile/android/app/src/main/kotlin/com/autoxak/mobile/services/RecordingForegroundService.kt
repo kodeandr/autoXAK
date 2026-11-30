@@ -7,18 +7,22 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.autoxak.mobile.sensors.SensorCollector
+import io.flutter.plugin.common.EventChannel
 
 /**
  * RecordingForegroundService: Background sensor pipeline
  * - Runs with foregroundServiceType="location"
  * - Persistent notification required (Android 8.0+)
  * - Holds PARTIAL_WAKE_LOCK to keep CPU on while screen off
+ * - Owns SensorCollector; MainActivity NEVER stops it on destroy
  */
 class RecordingForegroundService : Service() {
 
@@ -27,6 +31,7 @@ class RecordingForegroundService : Service() {
     private val TAG = "RecordingService"
     private val NOTIFICATION_ID = 1
     private val CHANNEL_ID = "com.autoxak.mobile.recording"
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -73,10 +78,9 @@ class RecordingForegroundService : Service() {
             Log.d(TAG, "Wake lock acquired")
         }
 
-        // Start sensor collection
+        // Start sensor collection (owned by this service)
         sensorCollector = SensorCollector(this, sessionId) { event ->
-            // Callback when sensor event batch is ready
-            // Send to Dart via event channel
+            // Dispatch event to Dart via EventChannel on main thread
             sendEventToDart(event)
         }
         sensorCollector!!.start()
@@ -120,9 +124,11 @@ class RecordingForegroundService : Service() {
     }
 
     private fun sendEventToDart(event: Map<String, Any>) {
-        // Event is sent via EventChannel in MainActivity
-        // This is called from sensor listener, EventChannel will relay it
-        Log.d(TAG, "Sensor event: ${event.keys}")
+        // Dispatch on main thread to reach EventChannel
+        mainHandler.post {
+            companion.eventSink?.success(event)
+        }
+        Log.d(TAG, "Sensor event dispatched: ${event.keys}")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -137,6 +143,18 @@ class RecordingForegroundService : Service() {
         const val ACTION_START = "com.autoxak.mobile.START_RECORDING"
         const val ACTION_STOP = "com.autoxak.mobile.STOP_RECORDING"
         const val EXTRA_SESSION_ID = "session_id"
+
+        private var eventSink: EventChannel.EventSink? = null
+
+        fun setEventSink(sink: EventChannel.EventSink?) {
+            eventSink = sink
+            Log.d("RecordingService", "Event sink set to ${if (sink != null) "active" else "null"}")
+        }
+
+        fun isRecording(): Boolean {
+            // Could be queried from active service instance; for now, check if eventSink is active
+            return eventSink != null
+        }
 
         fun startService(context: Context, sessionId: String) {
             val intent = Intent(context, RecordingForegroundService::class.java).apply {

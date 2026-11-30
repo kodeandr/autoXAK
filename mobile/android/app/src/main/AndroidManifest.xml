@@ -36,9 +36,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Recording foreground service -->
+        <!-- Recording foreground service (owned by RecordingForegroundService) -->
         <service
-            android:name=".services.RecordingForegroundService"
+            android:name="com.autoxak.mobile.services.RecordingForegroundService"
             android:foregroundServiceType="location"
             android:exported="false" />
 

@@ -107,6 +107,17 @@ class OfflineSyncEngine {
 
   Future<void> _syncTrip(PendingTripRow trip) async {
     final chunks = await _db.getPendingChunksForTrip(trip.sessionId);
+
+    // CRITICAL: Create the trip on server FIRST (idempotent POST).
+    // If offline-started, this ensures the trip exists before chunk upload.
+    if (chunks.isNotEmpty) {
+      final createOutcome = await _createTripOnServer(trip);
+      if (createOutcome != SyncOutcome.synced) {
+        await _handleSyncError(trip, createOutcome);
+        return;
+      }
+    }
+
     if (chunks.isNotEmpty) {
       final outcome = await _syncChunks(trip, chunks);
       if (outcome != SyncOutcome.synced) {
@@ -122,11 +133,36 @@ class OfflineSyncEngine {
     // v1 session for balance credit (works with or without v2 chunks).
     final v1Outcome = await _submitV1Session(trip, chunks);
     if (v1Outcome == SyncOutcome.synced) {
-      // Whole trip synced: clean local data.
+      // Whole trip synced: mark SYNCED and keep the row for Post-Trip Summary UI.
+      // Only delete chunks (they're no longer needed after submission).
+      await _db.updatePendingTrip(trip.sessionId, {
+        'status': 'SYNCED',
+      });
       await _db.deletePendingChunksForTrip(trip.sessionId);
-      await _db.deletePendingTrip(trip.sessionId);
     } else {
       await _handleSyncError(trip, v1Outcome);
+    }
+  }
+
+  /// Create trip on server (idempotent, RFC4122 UUID required).
+  Future<SyncOutcome> _createTripOnServer(PendingTripRow trip) async {
+    try {
+      await _apiV2.createTrip(
+        tripId: trip.sessionId,
+        startedAtMs: trip.startedAtMs,
+        vehicle: {},  // TODO: fetch from user profile
+        device: null,
+      );
+      return SyncOutcome.synced;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401) {
+        return SyncOutcome.authRequired;
+      }
+      if (e.response?.statusCode == 409) {
+        // Trip already exists on server; treat as success
+        return SyncOutcome.synced;
+      }
+      return _outcomeFromDio(e);
     }
   }
 
@@ -227,11 +263,32 @@ class OfflineSyncEngine {
   Future<ChunkUploadResult> _inspect409(
       String tripId, int sequence, String payloadHash) async {
     try {
-      await _apiV2.getTripDetails(tripId);
-      // Server state exists for this trip; a 409 on this sequence with a
-      // different hash is a true mismatch (immutable chunks).
-      return ChunkUploadResult(SyncOutcome.failedPermanent,
-          detail: 'hash mismatch (server chunk differs, local=$payloadHash)');
+      final tripDetails = await _apiV2.getTripDetails(tripId);
+      // Inspect the trip details to understand the conflict
+      final serverChunks = tripDetails['chunks'] as List?;
+
+      if (serverChunks != null && serverChunks.isNotEmpty) {
+        // Look for this sequence
+        for (final chunk in serverChunks) {
+          if (chunk['sequence'] == sequence) {
+            // Server chunk exists for this sequence
+            final serverHash = chunk['payload_hash'] as String?;
+            if (serverHash == payloadHash) {
+              // Same hash: already uploaded successfully
+              return const ChunkUploadResult(SyncOutcome.synced,
+                  detail: 'duplicate chunk already on server');
+            } else {
+              // Different hash: immutable chunks conflict
+              return ChunkUploadResult(SyncOutcome.failedPermanent,
+                  detail: 'hash mismatch (server=$serverHash, local=$payloadHash)');
+            }
+          }
+        }
+      }
+
+      // Chunk not found on server despite 409; likely a transient state
+      return const ChunkUploadResult(SyncOutcome.retryLater,
+          detail: '409 inspection: chunk not found on server, retry');
     } on DioException {
       return const ChunkUploadResult(SyncOutcome.retryLater,
           detail: '409 inspection failed; retry');

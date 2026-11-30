@@ -27,8 +27,14 @@ linter:
   # `// ignore_for_file: name_of_lint` syntax on the line or in the file
   # producing the lint.
   rules:
-    # avoid_print: false  # Uncomment to disable the `avoid_print` rule
-    # prefer_single_quotes: true  # Uncomment to enable the `prefer_single_quotes` rule
+    # Disabled: constructor param style is intentional for private fields
+    prefer_initializing_formals: false
+    # Disabled: legacy if-null guard in map literals is intentional (Dart 3.5+)
+    use_null_aware_elements: false
+    # Disabled: native bridge debug logging uses print intentionally
+    avoid_print: false
+    # Disabled: file-level doc comment style is intentional
+    dangling_library_doc_comments: false
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options

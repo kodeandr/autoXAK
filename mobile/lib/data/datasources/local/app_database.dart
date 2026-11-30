@@ -7,7 +7,6 @@ library;
 
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 // ─────────────────────────────────────────────────────────────────
@@ -312,7 +311,10 @@ class AppDatabase {
   static const _dbName = 'autoXAK_recording.db';
   static const _schemaVersion = 1;
 
+  final String? _customDbPath;
   Database? _db;
+
+  AppDatabase({String? customDbPath}) : _customDbPath = customDbPath;
 
   /// Open (or create) the database.
   Future<Database> get db async {
@@ -321,8 +323,8 @@ class AppDatabase {
     return _db!;
   }
 
-  static Future<AppDatabase> open() async {
-    final instance = AppDatabase();
+  static Future<AppDatabase> open({String? customDbPath}) async {
+    final instance = AppDatabase(customDbPath: customDbPath);
     await instance.db; // force open
     return instance;
   }
@@ -334,13 +336,18 @@ class AppDatabase {
       databaseFactory = databaseFactoryFfi;
     }
 
-    final path = await getDatabasesPath();
+    final dbPath = _customDbPath ?? await _getDefaultPath();
     return openDatabase(
-      '$path/$_dbName',
+      dbPath,
       version: _schemaVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
+  }
+
+  Future<String> _getDefaultPath() async {
+    final path = await getDatabasesPath();
+    return '$path/$_dbName';
   }
 
   Future<void> _onCreate(Database db, int version) async {

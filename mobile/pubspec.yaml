@@ -39,8 +39,6 @@ dependencies:
   go_router: ^18.1.4
   dio: ^5.11.1
   flutter_secure_storage: ^11.2.0
-  freezed_annotation: ^3.1.0
-  json_annotation: ^4.12.0
   uuid: ^4.6.0
 
   # Milestone 2: Sensor pipeline, background execution & sync
@@ -54,15 +52,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
-  # The "flutter_lints" package below contains a set of recommended lints to
-  # encourage good coding practices. The lint set provided by the package is
-  # activated in the `analysis_options.yaml` file located at the root of your
-  # package. See that file for information about deactivating specific lint
-  # rules and activating additional ones.
   flutter_lints: ^6.0.0
-  build_runner: ^2.17.1
-  freezed: ^4.0.3
-  json_serializable: ^6.15.2
   mocktail: ^1.0.5
 
 # For information on the generic Dart part of this file, see the

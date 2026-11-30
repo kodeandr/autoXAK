@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var sensorStreamManager: SensorStreamManager?
+  private var pendingStart = false
 
   override func application(
     _ application: UIApplication,
@@ -15,22 +16,32 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
-    // Setup method + event channels for sensors
-    let controller = window?.rootViewController as! FlutterViewController
+    // Use engineBridge.applicationRegistrar.messenger() — safe, no force-unwrap
+    let messenger = engineBridge.applicationRegistrar.messenger()
 
     let methodChannel = FlutterMethodChannel(
       name: "com.autoxak.mobile/sensors",
-      binaryMessenger: controller.binaryMessenger
+      binaryMessenger: messenger
     )
     methodChannel.setMethodCallHandler { [weak self] (call, result) in
       switch call.method {
       case "startRecording":
-        self?.startRecording(result)
+        self?.pendingStart = true
+        // SensorStreamManager is created when onListen fires;
+        // if already listening, start it immediately.
+        if let manager = self?.sensorStreamManager {
+          manager.start()
+        }
+        result(nil)
       case "stopRecording":
-        self?.stopRecording(result)
+        self?.pendingStart = false
+        self?.sensorStreamManager?.stop()
+        // Keep the manager so the stream stays open;
+        // a new start() re-arms it cleanly.
+        result(nil)
       case "getStatus":
         result([
-          "isRecording": self?.sensorStreamManager != nil,
+          "isRecording": self?.sensorStreamManager?.isCurrentlyRecording ?? false,
           "timestamp": Int64(Date().timeIntervalSince1970 * 1000)
         ])
       default:
@@ -40,31 +51,27 @@ import UIKit
 
     let eventChannel = FlutterEventChannel(
       name: "com.autoxak.mobile/sensor_events",
-      binaryMessenger: controller.binaryMessenger
+      binaryMessenger: messenger
     )
     eventChannel.setStreamHandler(SensorEventStreamHandler(appDelegate: self))
   }
 
-  private func startRecording(_ result: @escaping FlutterResult) {
-    if sensorStreamManager != nil {
-      result(nil)
-      return
-    }
-
-    // This will be called from StreamHandler's onListen
-    result(nil)
-  }
-
-  private func stopRecording(_ result: @escaping FlutterResult) {
-    sensorStreamManager?.stop()
-    sensorStreamManager = nil
-    result(nil)
-  }
-
   func createSensorStreamManager(eventSink: @escaping FlutterEventSink) -> SensorStreamManager {
-    let manager = SensorStreamManager(eventSink: eventSink)
+    // If a previous manager exists, stop it cleanly before replacing
+    sensorStreamManager?.stop()
+
+    let manager = SensorStreamManager(eventSink: { [weak self] event in
+      // Always dispatch eventSink calls onto the main thread
+      DispatchQueue.main.async {
+        eventSink(event)
+      }
+    })
     self.sensorStreamManager = manager
-    manager.start()
+
+    // If startRecording was already called before onListen fired, start immediately
+    if pendingStart {
+      manager.start()
+    }
     return manager
   }
 }
@@ -86,4 +93,3 @@ class SensorEventStreamHandler: NSObject, FlutterStreamHandler {
     return nil
   }
 }
-

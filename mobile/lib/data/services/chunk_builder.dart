@@ -1,4 +1,6 @@
 /// Chunk builder: deterministic SHA-256 hashing for idempotency
+library;
+
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 

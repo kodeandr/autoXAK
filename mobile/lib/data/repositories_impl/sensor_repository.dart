@@ -1,16 +1,17 @@
 /// Sensor repository: bridges native sensor events to domain models
 /// and writes to in-memory buffers with SQLite flush
-import 'dart:async';
-import 'dart:convert';
+library;
 
-import '../../domain/models/sensor_reading.dart';
+import 'dart:async';
+
 import '../datasources/local/app_database.dart';
 import '../../infrastructure/native/sensor_bridge.dart';
 import '../services/telemetry_buffer.dart';
 
 class SensorRepository {
   final SensorBridge _bridge;
-  final AppDatabase _db;
+  // ignore: unused_field
+  final AppDatabase _db; // reserved for live trip checkpoint updates (M3)
   final TelemetryBuffer _buffer;
 
   StreamSubscription<SensorEvent>? _subscription;
@@ -25,7 +26,7 @@ class SensorRepository {
 
   /// Start listening to native sensor stream and feeding the buffer
   Future<void> startListening(String sessionId) async {
-    await _bridge.startRecording();
+    await _bridge.startRecording(sessionId: sessionId);
     _subscription = _bridge.sensorEventStream.listen(
       (event) => _handleEvent(sessionId, event),
       onError: (e) => print('Sensor stream error: $e'),

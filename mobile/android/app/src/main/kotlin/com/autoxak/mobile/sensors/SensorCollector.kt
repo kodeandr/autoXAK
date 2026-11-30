@@ -220,7 +220,10 @@ class SensorCollector(
         telemetryBuffer.clear()
         lastFlushMs = System.currentTimeMillis()
 
-        onEventBatch(event)
+        // Dispatch on main thread for EventChannel compatibility
+        handler.post {
+            onEventBatch(event)
+        }
     }
 
     private fun schedulePeriodicFlush() {

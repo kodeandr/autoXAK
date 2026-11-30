@@ -1,13 +1,13 @@
 /// Bounded in-memory telemetry buffer with periodic SQLite flush
 /// Zero write amplification: each flush = ONE immutable INSERT
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show min, max;
-import 'package:crypto/crypto.dart';
 
 import '../../domain/models/sensor_reading.dart';
 import '../datasources/local/app_database.dart';
-import 'chunk_builder.dart';
 
 class TelemetryBuffer {
   static const int maxPointsPerChunk = 500;

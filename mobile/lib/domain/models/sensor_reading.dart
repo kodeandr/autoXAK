@@ -169,11 +169,3 @@ class TelemetryPoint {
         'lon': lon,
       };
 }
-
-extension _NumX on num? {
-  double? toDooubleSafe() {
-    final v = this;
-    if (v == null) return null;
-    return v.toDouble();
-  }
-}
