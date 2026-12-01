@@ -44,16 +44,24 @@ class AuthTokenResponse {
 }
 
 /// Request to `/api/v1/auth/register` or `/login`
-class CredentialsRequest {
+class CredentialsPayload {
   final String login;
   final String password;
   final String? guestId;
 
-  const CredentialsRequest({
+  const CredentialsPayload({
     required this.login,
     required this.password,
     this.guestId,
   });
+
+  factory CredentialsPayload.fromJson(Map<String, dynamic> json) {
+    return CredentialsPayload(
+      login: json['login'] as String,
+      password: json['password'] as String,
+      guestId: json['guest_id'] as String? ?? json['guestId'] as String?,
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -64,15 +72,25 @@ class CredentialsRequest {
   }
 }
 
+/// Deprecated: Use CredentialsPayload instead
+typedef CredentialsRequest = CredentialsPayload;
+
 /// Request to `/api/v1/auth/guest`
-class GuestRequest {
+class GuestPayload {
   final String? guestId;
   final String carId;
 
-  const GuestRequest({
+  const GuestPayload({
     this.guestId,
     this.carId = 'haval_jolion_15t_4wd',
   });
+
+  factory GuestPayload.fromJson(Map<String, dynamic> json) {
+    return GuestPayload(
+      guestId: json['guest_id'] as String? ?? json['guestId'] as String?,
+      carId: json['car_id'] as String? ?? json['carId'] as String? ?? 'haval_jolion_15t_4wd',
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return {
@@ -81,3 +99,6 @@ class GuestRequest {
     };
   }
 }
+
+/// Deprecated: Use GuestPayload instead
+typedef GuestRequest = GuestPayload;

@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.autoxak.mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37  // Override Flutter default (36) for permission_handler compatibility
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
