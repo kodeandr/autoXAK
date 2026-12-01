@@ -69,7 +69,7 @@ class DashboardPage extends ConsumerWidget {
       ),
       error: (error, stackTrace) => Scaffold(
         body: Center(
-          child: Text('Error: $error'),
+          child: Text('Не удалось загрузить данные'),
         ),
       ),
     );
@@ -190,13 +190,13 @@ class DashboardPage extends ConsumerWidget {
         height: 100,
         child: Center(child: CircularProgressIndicator()),
       ),
-      error: (_, __) => Container(
+      error: (_, stackTrace) => Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: AppTheme.colorBgCard,
           borderRadius: BorderRadius.circular(AppTheme.radiusMD),
         ),
-        child: const Text('Could not load progress data'),
+        child: const Text('Не удалось загрузить данные о прогрессе'),
       ),
     );
   }
@@ -279,23 +279,24 @@ class DashboardPage extends ConsumerWidget {
   }
 
   Widget _buildCrashRecoveryBanner(BuildContext context) {
-    return FutureBuilder<CrashRecoveryManager>(
-      future: Future.value(CrashRecoveryManager(AppDatabase())),
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) return const SizedBox();
+    return FutureBuilder<AppDatabase>(
+      future: AppDatabase.open(),
+      builder: (context, dbSnapshot) {
+        if (!dbSnapshot.hasData) return const SizedBox();
+        final db = dbSnapshot.data!;
 
         return FutureBuilder<ActiveTripRow?>(
-          future: snapshot.data!.checkForRecoverableSession(),
+          future: CrashRecoveryManager(db).checkForRecoverableSession(),
           builder: (context, recoverSnapshot) {
             if (recoverSnapshot.hasData && recoverSnapshot.data != null) {
               return Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: AppTheme.colorAccentYellow.withOpacity(0.1),
+                  color: AppTheme.colorAccentYellow.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(AppTheme.radiusMD),
                   border: Border.all(
                       color:
-                          AppTheme.colorAccentYellow.withOpacity(0.3)),
+                          AppTheme.colorAccentYellow.withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   children: [

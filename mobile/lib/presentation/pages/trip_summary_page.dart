@@ -61,13 +61,13 @@ class TripSummaryPage extends ConsumerWidget {
           height: 80,
           decoration: BoxDecoration(
             color: isOffline
-                ? AppTheme.colorAccentYellow.withOpacity(0.1)
-                : AppTheme.colorAccentGreen.withOpacity(0.1),
+                ? AppTheme.colorAccentYellow.withValues(alpha: 0.1)
+                : AppTheme.colorAccentGreen.withValues(alpha: 0.1),
             shape: BoxShape.circle,
             border: Border.all(
               color: isOffline
-                  ? AppTheme.colorAccentYellow.withOpacity(0.4)
-                  : AppTheme.colorAccentGreen.withOpacity(0.4),
+                  ? AppTheme.colorAccentYellow.withValues(alpha: 0.4)
+                  : AppTheme.colorAccentGreen.withValues(alpha: 0.4),
               width: 1.5,
             ),
           ),
@@ -109,10 +109,10 @@ class TripSummaryPage extends ConsumerWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: AppTheme.colorAccentYellow.withOpacity(0.1),
+        color: AppTheme.colorAccentYellow.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(AppTheme.radiusMD),
         border: Border.all(
-            color: AppTheme.colorAccentYellow.withOpacity(0.3)),
+            color: AppTheme.colorAccentYellow.withValues(alpha: 0.3)),
       ),
       child: Row(
         children: [

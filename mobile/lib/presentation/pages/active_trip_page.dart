@@ -5,6 +5,9 @@ import 'package:go_router/go_router.dart';
 import '../../env.dart';
 import '../widgets/theme.dart';
 
+/// Harsh event types
+enum HarshEvent { start, brake, bump }
+
 /// Live trip metrics state
 class TripMetrics {
   final int elapsedSeconds;
@@ -14,7 +17,7 @@ class TripMetrics {
   final double smoothnessScore;
   final bool gpsLocked;
   final bool internetOnline;
-  final _HarshEvent? lastHarshEvent;
+  final HarshEvent? lastHarshEvent;
 
   const TripMetrics({
     required this.elapsedSeconds,
@@ -35,7 +38,7 @@ class TripMetrics {
     double? smoothnessScore,
     bool? gpsLocked,
     bool? internetOnline,
-    _HarshEvent? lastHarshEvent,
+    HarshEvent? lastHarshEvent,
   }) {
     return TripMetrics(
       elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
@@ -49,8 +52,6 @@ class TripMetrics {
     );
   }
 }
-
-enum _HarshEvent { start, brake, bump }
 
 class TripMetricsNotifier extends Notifier<TripMetrics> {
   Timer? _ticker;
@@ -85,10 +86,10 @@ class TripMetricsNotifier extends Notifier<TripMetrics> {
     _ticker?.cancel();
   }
 
-  void recordHarshEvent(_HarshEvent event) {
+  void recordHarshEvent(HarshEvent event) {
     state = state.copyWith(
       smoothnessScore: (state.smoothnessScore - 5).clamp(0.0, 100.0),
-      bumpCount: event == _HarshEvent.bump ? state.bumpCount + 1 : state.bumpCount,
+      bumpCount: event == HarshEvent.bump ? state.bumpCount + 1 : state.bumpCount,
       lastHarshEvent: event,
     );
   }
@@ -126,13 +127,16 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(tripMetricsProvider.notifier).start();
+      if (mounted) {
+        ref.read(tripMetricsProvider.notifier).start();
+      }
     });
   }
 
   @override
   void dispose() {
-    ref.read(tripMetricsProvider.notifier).stop();
+    // Don't use ref in dispose — the context is already dead
+    // The timer will be cleaned up by the Notifier's onDispose
     super.dispose();
   }
 
@@ -142,7 +146,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
   }
 
   Color _borderGlowColor(TripMetrics metrics) {
-    if (metrics.lastHarshEvent == _HarshEvent.brake) {
+    if (metrics.lastHarshEvent == HarshEvent.brake) {
       return AppTheme.colorAccentRed;
     }
     if (metrics.smoothnessScore < 60) {
@@ -162,7 +166,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 300),
           decoration: BoxDecoration(
-            border: Border.all(color: glowColor.withOpacity(0.5), width: 1.5),
+            border: Border.all(color: glowColor.withValues(alpha: 0.5), width: 1.5),
           ),
           child: Column(
             children: [
@@ -208,10 +212,10 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: AppTheme.colorAccentGreen.withOpacity(0.15),
+            color: AppTheme.colorAccentGreen.withValues(alpha: 0.15),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-                color: AppTheme.colorAccentGreen.withOpacity(0.4)),
+                color: AppTheme.colorAccentGreen.withValues(alpha: 0.4)),
           ),
           child: const Text(
             'Поездка активна',
@@ -242,7 +246,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
       children: [
         _buildSensorPill(
           icon: Icons.gps_fixed,
-          label: metrics.gpsLocked ? 'GPS: OK' : 'GPS: Search',
+          label: metrics.gpsLocked ? 'GPS: ОК' : 'GPS: Поиск',
           color: metrics.gpsLocked
               ? AppTheme.colorAccentGreen
               : AppTheme.colorAccentYellow,
@@ -250,7 +254,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
         const SizedBox(width: 10),
         _buildSensorPill(
           icon: Icons.signal_cellular_alt,
-          label: metrics.internetOnline ? 'Online' : 'Offline',
+          label: metrics.internetOnline ? 'Онлайн' : 'Офлайн',
           color: metrics.internetOnline
               ? AppTheme.colorAccentGreen
               : AppTheme.colorAccentYellow,
@@ -267,9 +271,9 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.3)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -373,10 +377,10 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppTheme.colorAccentYellow.withOpacity(0.08),
+        color: AppTheme.colorAccentYellow.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(AppTheme.radiusMD),
         border: Border.all(
-            color: AppTheme.colorAccentYellow.withOpacity(0.3)),
+            color: AppTheme.colorAccentYellow.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -396,21 +400,21 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
                 label: 'Harsh Start',
                 onTap: () => ref
                     .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(_HarshEvent.start),
+                    .recordHarshEvent(HarshEvent.start),
               ),
               const SizedBox(width: 8),
               _buildSimButton(
                 label: 'Harsh Brake',
                 onTap: () => ref
                     .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(_HarshEvent.brake),
+                    .recordHarshEvent(HarshEvent.brake),
               ),
               const SizedBox(width: 8),
               _buildSimButton(
                 label: 'Bump',
                 onTap: () => ref
                     .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(_HarshEvent.bump),
+                    .recordHarshEvent(HarshEvent.bump),
               ),
             ],
           ),
@@ -429,7 +433,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
-            color: AppTheme.colorAccentYellow.withOpacity(0.15),
+            color: AppTheme.colorAccentYellow.withValues(alpha: 0.15),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Center(
@@ -480,7 +484,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
                 duration: const Duration(milliseconds: 50),
                 width: 56 + (_swipeTrackWidth * progress),
                 decoration: BoxDecoration(
-                  color: AppTheme.colorAccentRed.withOpacity(0.3),
+                  color: AppTheme.colorAccentRed.withValues(alpha: 0.3),
                   borderRadius: BorderRadius.circular(28),
                 ),
               ),
@@ -503,10 +507,10 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
               Positioned.fill(
                 child: Center(
                   child: Text(
-                    progress < 0.3 ? 'Swipe to Stop →' : 'Release to Stop',
+                    progress < 0.3 ? 'Проведите для остановки →' : 'Отпустите для остановки',
                     style: TextStyle(
                       fontSize: 13,
-                      color: Colors.white.withOpacity(0.6),
+                      color: Colors.white.withValues(alpha: 0.6),
                       fontWeight: FontWeight.w500,
                     ),
                   ),

@@ -28,7 +28,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         return Scaffold(
           backgroundColor: AppTheme.colorBgRoot,
           appBar: AppBar(
-            title: const Text('Trip History'),
+            title: const Text('История поездок'),
             leading: IconButton(
               icon: const Icon(Icons.arrow_back),
               onPressed: () => context.pop(),
@@ -41,7 +41,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         body: Center(child: CircularProgressIndicator()),
       ),
       error: (err, _) => Scaffold(
-        body: Center(child: Text('Error: $err')),
+        body: Center(child: Text('Не удалось загрузить данные')),
       ),
     );
   }
@@ -82,7 +82,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       loading: () =>
           const Center(child: CircularProgressIndicator()),
       error: (error, _) =>
-          Center(child: Text('Error: $error')),
+          Center(child: Text('Не удалось загрузить данные')),
     );
   }
 
@@ -98,7 +98,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Total Savings',
+            'Всего сбережено',
             style: TextStyle(
               fontSize: 12,
               color: AppTheme.colorTextSecondary,
@@ -117,7 +117,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                 ),
               ),
               Text(
-                '${analytics.totalTrips} trips',
+                '${analytics.totalTrips} поездок',
                 style: const TextStyle(
                   fontSize: 14,
                   color: AppTheme.colorTextSecondary,
@@ -151,7 +151,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                 ),
               ),
               child: Text(
-                '7 Days',
+                '7 дней',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _timePeriod == 7
@@ -182,7 +182,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                 ),
               ),
               child: Text(
-                '30 Days',
+                '30 дней',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: _timePeriod == 30
@@ -209,7 +209,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       ),
       child: Center(
         child: Text(
-          'Chart Placeholder\n$_timePeriod-day progress view',
+          'График прогресса\n$_timePeriod дней',
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontSize: 13,
@@ -229,10 +229,10 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: AppTheme.colorAccentYellow.withOpacity(0.1),
+        color: AppTheme.colorAccentYellow.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(AppTheme.radiusMD),
         border: Border.all(
-            color: AppTheme.colorAccentYellow.withOpacity(0.3)),
+            color: AppTheme.colorAccentYellow.withValues(alpha: 0.3)),
       ),
       child: Row(
         children: [
@@ -259,7 +259,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         padding: const EdgeInsets.symmetric(vertical: 40),
         child: Center(
           child: Text(
-            'No trips yet',
+            'Поездок пока нет',
             style: TextStyle(color: AppTheme.colorTextSecondary),
           ),
         ),
@@ -270,7 +270,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: analytics.trips.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      separatorBuilder: (context, index) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
         final trip = analytics.trips[index];
         return _buildTripRow(context, trip);
@@ -347,7 +347,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text(
-                      'Trip Details',
+                      'Детали поездки',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
@@ -368,14 +368,14 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                   crossAxisSpacing: 10,
                   childAspectRatio: 1.1,
                   children: [
-                    _buildDetailCell('Harsh Starts', '${trip.harshStarts}'),
-                    _buildDetailCell('Harsh Brakes', '${trip.harshBrakes}'),
-                    _buildDetailCell('Idle Time',
+                    _buildDetailCell('Резкие старты', '${trip.harshStarts}'),
+                    _buildDetailCell('Резкие торможения', '${trip.harshBrakes}'),
+                    _buildDetailCell('Простой',
                         '${trip.idleSeconds ~/ 60} мин'),
-                    _buildDetailCell('Bumps', '${trip.bumpCount}'),
-                    _buildDetailCell('Distance',
+                    _buildDetailCell('Удары', '${trip.bumpCount}'),
+                    _buildDetailCell('Расстояние',
                         '${trip.distanceKm.toStringAsFixed(1)} км'),
-                    _buildDetailCell('Duration',
+                    _buildDetailCell('Длительность',
                         '${trip.durationSeconds ~/ 60} мин'),
                   ],
                 ),
@@ -388,14 +388,14 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                       Expanded(
                         child: ElevatedButton(
                           onPressed: () {},
-                          child: const Text('Retry Sync'),
+                          child: const Text('Повторить синхронизацию'),
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: OutlinedButton(
                           onPressed: () {},
-                          child: const Text('Delete'),
+                          child: const Text('Удалить'),
                         ),
                       ),
                     ],
@@ -448,7 +448,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Smoothness'),
+            const Text('Плавность'),
             Text('${score.toStringAsFixed(0)}/100'),
           ],
         ),

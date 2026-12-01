@@ -56,7 +56,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         return Scaffold(
           backgroundColor: AppTheme.colorBgRoot,
           appBar: AppBar(
-            title: const Text('Garage'),
+            title: const Text('Гараж'),
             leading: IconButton(
               icon: const Icon(Icons.arrow_back),
               onPressed: () => context.pop(),
@@ -71,7 +71,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         body: Center(child: CircularProgressIndicator()),
       ),
       error: (err, _) => Scaffold(
-        body: Center(child: Text('Error: $err')),
+        body: Center(child: Text('Не удалось загрузить данные')),
       ),
     );
   }
@@ -144,7 +144,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
               width: double.infinity,
               child: ElevatedButton(
                 onPressed: () => _saveVehicle(context, userId),
-                child: const Text('Save Vehicle'),
+                child: const Text('Сохранить автомобиль'),
               ),
             ),
             const SizedBox(height: 16),
@@ -152,7 +152,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
               width: double.infinity,
               child: OutlinedButton(
                 onPressed: () => setState(() => _currentScreen = 0),
-                child: const Text('Cancel'),
+                child: const Text('Отмена'),
               ),
             ),
           ],
@@ -230,7 +230,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildDropdownField('Make', _selectedMake, _makeOptions, (value) {
+        _buildDropdownField('Марка', _selectedMake, _makeOptions, (value) {
           setState(() {
             _selectedMake = value;
             _selectedModel = _modelsByMake[value]?.first ?? '';
@@ -238,21 +238,21 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         }),
         const SizedBox(height: 16),
         _buildDropdownField(
-          'Model',
+          'Модель',
           _selectedModel,
           _modelsByMake[_selectedMake] ?? [],
           (value) => setState(() => _selectedModel = value),
         ),
         const SizedBox(height: 16),
         _buildDropdownField(
-          'Trim',
+          'Комплектация',
           _selectedTrim,
           _trimsByModel[_selectedModel] ?? [],
           (value) => setState(() => _selectedTrim = value),
         ),
         const SizedBox(height: 16),
         _buildNumberField(
-          'Fuel Consumption (л/100км)',
+          'Расход топлива (л/100км)',
           _fuelConsumption,
           (value) => setState(() => _fuelConsumption = value),
         ),
@@ -264,28 +264,27 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildTextField('Custom Name', _customNameController),
+        _buildTextField('Название', _customNameController),
         const SizedBox(height: 16),
         _buildDropdownField(
-          'Body Type',
-          'Sedan',
-          ['Sedan', 'SUV', 'Hatchback', 'Truck'],
+          'Тип кузова',
+          'Седан',
+          ['Седан', 'Внедорожник', 'Хэтчбек', 'Пикап'],
           (_) {},
         ),
         const SizedBox(height: 16),
-        _buildTextField('Mass (kg)', _customMassController),
+        _buildTextField('Масса (кг)', _customMassController),
         const SizedBox(height: 16),
-        _buildTextField('Engine (cc)', TextEditingController()),
+        _buildTextField('Объём двигателя (куб.см)', TextEditingController()),
         const SizedBox(height: 16),
         _buildDropdownField(
-          'Transmission',
-          'Automatic',
-          ['Manual', 'Automatic', 'CVT'],
+          'Коробка передач',
+          'Автомат',
+          ['Механика', 'Автомат', 'Вариатор'],
           (_) {},
         ),
         const SizedBox(height: 16),
-        _buildTextField('Fuel Consumption (л/100км)',
-            _customFuelController),
+        _buildTextField('Расход топлива (л/100км)', _customFuelController),
       ],
     );
   }
@@ -385,7 +384,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
 
     if (!repo.validateFuelConsumption(fuel)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Fuel consumption must be > 0 and ≤ 100 л/100км')),
+        const SnackBar(content: Text('Расход топлива должен быть больше 0 и не больше 100 л/100км')),
       );
       return;
     }
