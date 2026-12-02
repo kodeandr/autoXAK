@@ -1,6 +1,12 @@
 name: iOS Unsigned IPA Build (Sideloadly)
 
 on:
+  push:
+    branches:
+      - feat/mobile-app
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
   workflow_dispatch:
     inputs:
       flavor:
