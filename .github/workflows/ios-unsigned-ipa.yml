@@ -1,0 +1,95 @@
+name: iOS Unsigned IPA Build (Sideloadly)
+
+on:
+  push:
+    branches:
+      - feat/mobile-app
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: 'Build flavor'
+        required: false
+        default: 'prod'
+        type: choice
+        options:
+          - dev
+          - prod
+
+jobs:
+  build-ios:
+    name: Build iOS Unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Verify Flutter installation
+        run: |
+          flutter --version
+          dart --version
+
+      - name: Get dependencies
+        working-directory: mobile
+        run: flutter pub get
+
+      - name: Run analyzer
+        working-directory: mobile
+        run: flutter analyze --fatal-infos
+
+      - name: Run tests
+        working-directory: mobile
+        run: flutter test
+
+      - name: Build iOS (unsigned)
+        working-directory: mobile
+        run: |
+          flutter build ios \
+            --release \
+            --no-codesign \
+            --dart-define=FLAVOR=${{ inputs.flavor || 'prod' }}
+
+      - name: Create IPA payload structure
+        run: |
+          mkdir -p Payload
+          cp -r mobile/build/ios/iphoneos/Runner.app Payload/
+          cd Payload
+          # Verify the app bundle exists
+          ls -la Runner.app/
+          cd ..
+
+      - name: Package into IPA
+        run: |
+          FLAVOR="${{ inputs.flavor || 'prod' }}"
+          zip -r -q autoXAK-${FLAVOR}.ipa Payload/
+          ls -lh autoXAK-${FLAVOR}.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-unsigned-ipa-${{ inputs.flavor || 'prod' }}
+          path: autoXAK-${{ inputs.flavor || 'prod' }}.ipa
+          retention-days: 14
+
+      - name: Report build completion
+        run: |
+          echo "✅ iOS Unsigned IPA build completed successfully"
+          echo "Flavor: ${{ inputs.flavor || 'prod' }}"
+          echo "File: autoXAK-${{ inputs.flavor || 'prod' }}.ipa"
+          echo "Size: $(du -sh autoXAK-${{ inputs.flavor || 'prod' }}.ipa | cut -f1)"
+          echo ""
+          echo "📱 Next steps (Windows + Sideloadly):"
+          echo "1. Download the IPA artifact from workflow run"
+          echo "2. Install Sideloadly (https://sideloadly.io/)"
+          echo "3. Connect your iPhone, open Sideloadly"
+          echo "4. Drag & drop the IPA or click 'Select App'"
+          echo "5. Click 'Start' to install on your device"
