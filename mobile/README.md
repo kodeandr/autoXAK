@@ -28,7 +28,7 @@
 
 **Core Modules:**
 - **Auth** — Guest → Login/Register → JWT Bearer token + 429 rate-limit backoff
-- **Offline Sync** — SQLite 50Hz/1Hz dual-buffer, immutable chunks, server idempotence (trip_id hash)
+- **Offline Sync** — SQLite 1Hz GPS + 50Hz motion dual-buffer, immutable chunks, server idempotence (trip_id hash)
 - **Recordings** — v2 Chunked API (`/api/v2/trips/*`), vehicle profile, GPS + motion fusion
 - **Analytics** — v1 Dashboard + history (`/api/v1/users/*`), period summaries, trip snapshots
 - **Crash Recovery** — 12h stale-trip finalization, duplicate detection via chunk hash
@@ -74,7 +74,7 @@ flutter run --debug                   # Explicit debug build
 ```
 
 **Dev Flavor Defaults:**
-- API endpoint: `https://localhost:8000` (or `http://192.168.1.X:8000` over LAN)
+- API endpoint: `http://localhost:8000` (or `http://192.168.1.X:8000` over LAN)
 - Simulator detection: **enabled** (SensorRecording uses mocked data)
 - Logging: **verbose** (all API requests, sync transitions, crash recovery)
 
@@ -128,7 +128,7 @@ flutter build apk \
 
 **Post-Build Verification:**
 - Verify APK size (should be <200 MB, compressed)
-- Check permissions in `AndroidManifest.xml` (Location, BODY_SENSORS, Calendar)
+- Check permissions in `AndroidManifest.xml` (Location, Foreground Service)
 - Validate Kotlin compatibility (SDK 37, Android 12+)
 
 ### iOS (Cloud Build via Codemagic or macOS Runner)
@@ -166,7 +166,7 @@ flutter build ipa --release
 | Variable       | Dev Default                | Prod Value       | Usage                         |
 |---|---|---|---|
 | `FLAVOR`       | `dev` (implicit)           | `prod`           | API endpoint, simulator mode  |
-| `API_HOST`     | `https://localhost:8000`   | `https://autoxak.ru` | Backend API base URL   |
+| `API_HOST`     | `http://localhost:8000`   | `https://autoxak.ru` | Backend API base URL   |
 | `DEVICE_ID`    | Generated on first run     | Persisted in keychain | Device fingerprint for idempotence |
 
 ### Android Native Config
@@ -177,10 +177,7 @@ flutter build ipa --release
 - **Permissions:**
   - `ACCESS_FINE_LOCATION` (GPS)
   - `ACCESS_COARSE_LOCATION` (network-based fallback)
-  - `BODY_SENSORS` (accelerometer, gyroscope)
   - `FOREGROUND_SERVICE` (persistent notification)
-  - `READ_CALENDAR` / `WRITE_CALENDAR` (optional for trip metadata)
-  - `SCHEDULE_EXACT_ALARM` (future: trip reminders)
 
 ### iOS Native Config
 
@@ -247,7 +244,7 @@ This avoids Gradle path encoding errors and ensures `flutter build apk` succeeds
 ### Offline Flow
 
 1. **Trip Start** — Write to SQLite `pending_trips` + start ForegroundService
-2. **Recording** — 50Hz GPS + 1Hz motion → TelemetryBuffer → immutable 500-point chunks
+2. **Recording** — 1Hz GPS + 50Hz motion → TelemetryBuffer → immutable 500-point chunks
 3. **Network Loss** — Queue persists in SQLite, notification stays visible
 4. **Network Restore** → OfflineSyncEngine wakes, resumes chunk upload
 5. **Trip Complete** — POST `/trips/{trip_id}/complete`, then sync all chunks before closing session
@@ -264,7 +261,7 @@ This avoids Gradle path encoding errors and ensures `flutter build apk` succeeds
 
 See [`FIELD_TEST_CHECKLIST.md`](./FIELD_TEST_CHECKLIST.md) for step-by-step instructions.
 
-**TL;DR:** 15+ minute drive with locked screen, airplane mode, poor network → verify persistent notification, 50Hz/1Hz chunks, force-kill recovery, post-drive sync.
+**TL;DR:** 15+ minute drive with locked screen, airplane mode, poor network → verify persistent notification, 1Hz GPS/50Hz motion chunks, force-kill recovery, post-drive sync.
 
 ---
 
@@ -308,7 +305,7 @@ mobile/
 │   │   └── services/
 │   │       ├── offline_sync_engine.dart         # Chunk upload orchestration
 │   │       ├── crash_recovery_manager.dart      # Stale trip finalization
-│   │       ├── telemetry_buffer.dart            # 50Hz/1Hz dual buffer
+│   │       ├── telemetry_buffer.dart            # 1Hz GPS / 50Hz motion dual buffer
 │   │       └── chunk_builder.dart               # GPS + motion chunk assembly
 │   ├── domain/
 │   │   ├── models/
@@ -405,19 +402,3 @@ flutter test --no-pub || exit 1
 - **OpenAPI Schema:** Auto-generated at `/api/openapi.json` on running backend
 - **Field Test:** [`FIELD_TEST_CHECKLIST.md`](./FIELD_TEST_CHECKLIST.md)
 - **Status:** M5 (ready for production release after field test + minor hardening)
-
-A new Flutter project.
-
-## Getting Started
-
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
