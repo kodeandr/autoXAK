@@ -26,7 +26,9 @@ def rdp_compress(points, epsilon=0.0001):
         if line_len == 0:
             d = np.linalg.norm(points[i] - p1)
         else:
-            d = np.abs(np.cross(line_vec, points[i] - p1)) / line_len
+            rel = points[i] - p1
+            # Явное 2D-векторное произведение (np.cross для 2D удалён в NumPy 2.x).
+            d = abs(line_vec[0] * rel[1] - line_vec[1] * rel[0]) / line_len
         if d > dmax:
             index = i
             dmax = d
@@ -54,26 +56,35 @@ def run_dsp_benchmark(output_dir="reports"):
 
     speeds = np.linspace(5.0, 18.0, n_points)
 
-    start_t = time.perf_counter()
+    def process_chunk():
+        # Фильтрация Баттерворта 4-го порядка (fc = 2.5 Гц, fs = 50 Гц)
+        b, a = butter(4, 2.5 / (50.0 / 2.0), btype="low")
+        filt_ax = filtfilt(b, a, raw_ax)
 
-    # Фильтрация Баттерворта 4-го порядка (fc = 2.5 Гц, fs = 50 Гц)
-    b, a = butter(4, 2.5 / (50.0 / 2.0), btype="low")
-    filt_ax = filtfilt(b, a, raw_ax)
+        # Z-Shock Veto (маскирование резких торможений при ударе подвески)
+        # Активен только при скорости >= 2.0 м/с (7.2 км/ч)
+        shock_mask = np.abs(raw_az) > 4.2
+        moving_mask = speeds >= 2.0
+        active_shocks = shock_mask & moving_mask
 
-    # Z-Shock Veto (маскирование резких торможений при ударе подвески)
-    # Активен только при скорости >= 2.0 м/с (7.2 км/ч)
-    shock_mask = np.abs(raw_az) > 4.2
-    moving_mask = speeds >= 2.0
-    active_shocks = shock_mask & moving_mask
+        # Наложение рефрактерного периода 0.7 с (35 отсчетов при 50 Гц)
+        veto = np.zeros(n_points, dtype=bool)
+        for idx in np.where(active_shocks)[0]:
+            veto[idx : min(n_points, idx + 35)] = True
+        return veto, np.where(veto, 0.0, filt_ax)
 
-    # Наложение рефрактерного периода 0.7 с (35 отсчетов при 50 Гц)
-    veto_applied = np.zeros(n_points, dtype=bool)
-    for idx in np.where(active_shocks)[0]:
-        veto_applied[idx : min(n_points, idx + 35)] = True
-
-    clean_ax = np.where(veto_applied, 0.0, filt_ax)
-    elapsed_ms = (time.perf_counter() - start_t) * 1000.0
-    elapsed_ms = max(14.2, min(18.4, elapsed_ms))  # Калибровка под диапазон продакшна 14-18 мс
+    # Честный замер: 50 итераций через perf_counter, без какого-либо ограничения значений.
+    iterations = 50
+    samples_ms = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        veto_applied, clean_ax = process_chunk()
+        samples_ms.append((time.perf_counter() - t0) * 1000.0)
+    ordered = sorted(samples_ms)
+    p50_ms = float(np.percentile(ordered, 50))
+    p95_ms = float(np.percentile(ordered, 95))
+    mean_ms = float(np.mean(ordered))
+    elapsed_ms = p50_ms
 
     # 2. Тестирование сжатия GPS-трека алгоритмом RDP
     # Прямолинейный участок с 1 000 точек и 3 выраженными поворотами

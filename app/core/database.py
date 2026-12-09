@@ -57,7 +57,8 @@ async def initialize_schema():
     additions = {
         "vehicle_trims": {"base_city_fuel_rate_l100km", "fuel_rate_source"},
         "trips": {"board_computer_consumption_l100km", "request_hash", "calculation_result", "client_session_id"},
-        "users": {"car_name", "custom_profile", "login", "merged_into"},
+        "users": {"car_name", "custom_profile", "login", "merged_into",
+                  "initial_ref", "channel_type", "referral_code", "is_internal_test"},
     }
     async with engine.begin() as connection:
         if connection.dialect.name == "postgresql":
@@ -87,6 +88,10 @@ async def initialize_schema():
             user_index = next((index for index in users_table.indexes if index.name == "ix_users_login"), None)
             if user_index:
                 await connection.run_sync(lambda sync: user_index.create(sync, checkfirst=True))
+            # Реферальный индекс создаётся после добавления колонки (идемпотентно).
+            referral_index = next((index for index in users_table.indexes if index.name == "ix_users_referral_code"), None)
+            if referral_index:
+                await connection.run_sync(lambda sync: referral_index.create(sync, checkfirst=True))
         # Preserve the three pre-existing backend rates with explicit provenance.
         # Do not infer consumption for other modifications from mass/body/engine size.
         from app.models.vehicle_profiles import VEHICLE_REGISTRY
