@@ -1657,21 +1657,19 @@
                                 }
                             }
                         }
+                        const gpsGapMs = prevGpsTimeMs !== null ? (nowMs - prevGpsTimeMs) : 0;
                         currentLat = prevGpsLat = c.latitude;
                         currentLon = prevGpsLon = c.longitude;
                         prevGpsTimeMs = lastGpsFixMs = nowMs;
                         previousNativeSpeedMps = nativeSpeed;
                         currentSpeedMps = nativeSpeed ?? derivedSpeed;
 
-                        // Haversine & IMU reset across interruption (pause > 1.5s wall gap)
-                        if (hasRecentGps && (nowMs - prevGpsTimeMs) > 1500) {
-                            // GPS gap detected - don't add spurious distance from compressed dt
-                            // Just update last GPS coords without integrating distance for this gap
-                            // Reset shock/filter states to avoid false positives on resume
+                        // IMU filter reset across GPS interruption (pause > 1.5s wall gap)
+                        if (gpsGapMs > 1500) {
                             shockFiltered = 0;
                             shockQuietSince = 0;
                             shockArmed = true;
-                            gravInitialized = false; // will re-initialize from next gravity vector
+                            gravInitialized = false;
                         }
                     } else {
                         currentSpeedMps = 0;
