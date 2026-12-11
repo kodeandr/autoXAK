@@ -32,10 +32,10 @@ DIAG = ("none", "Без метки / спорные пересылки")
 
 def pct(num, den, na=None):
     """'числитель / знаменатель (XX,X %)'; 'н/р' при нулевом знаменателе, 'н/п' если неприменимо."""
+    if not den:
+        return "н/р"  # нулевой знаменатель важнее неприменимости: считать нечего
     if na:
         return na
-    if not den:
-        return "н/р"
     return f"{num} / {den} ({num / den * 100:.1f} %)".replace(".", ",")
 
 
@@ -47,28 +47,30 @@ async def collect(url, cutoff, exclude_internal):
     engine = create_async_engine(url)
     internal = "AND COALESCE(u.is_internal_test, FALSE) = FALSE" if exclude_internal else ""
     end = cutoff + timedelta(days=1)  # --cutoff включительно
-    async with engine.connect() as c:
-        # Nпер: браузеры; канал берём из события (initial_ref известен ещё до регистрации).
-        visits = (await c.execute(text("""
-            SELECT e.browser_session_id AS bsid, MIN(e.channel_type) AS ch
-            FROM experiment_events e LEFT JOIN users u ON u.id = e.user_id
-            WHERE e.event_type = 'page_visit' AND e.browser_session_id IS NOT NULL AND e.created_at < :end
-            """ + internal.replace("u.is_internal_test", "u.is_internal_test") + """
-            GROUP BY e.browser_session_id"""), {"end": end})).all()
-        # Пользователи с итогом поездки.
-        rider_rows = (await c.execute(text("""
-            SELECT u.id, COALESCE(u.channel_type, 'none') AS ch, MIN(e.created_at) AS first_summary
-            FROM experiment_events e JOIN users u ON u.id = e.user_id
-            WHERE e.event_type = 'summary_viewed' AND e.created_at < :end """ + internal + """
-            GROUP BY u.id, u.channel_type"""), {"end": end})).all()
-        trips = (await c.execute(text("""
-            SELECT t.user_id, t.created_at FROM trips t JOIN users u ON u.id = t.user_id
-            WHERE t.duration_seconds > 30 AND t.distance_km >= 1.0 AND t.created_at < :end """ + internal + """
-            ORDER BY t.user_id, t.created_at"""), {"end": end})).all()
-        orders = (await c.execute(text("""
-            SELECT p.user_id, p.tariff FROM pro_preorders p JOIN users u ON u.id = p.user_id
-            WHERE p.created_at < :end """ + internal), {"end": end})).all()
-    await engine.dispose()
+    try:
+        async with engine.connect() as c:
+            # Nпер: браузеры; канал берём из события (initial_ref известен ещё до регистрации).
+            visits = (await c.execute(text("""
+                SELECT e.browser_session_id AS bsid, MIN(e.channel_type) AS ch
+                FROM experiment_events e LEFT JOIN users u ON u.id = e.user_id
+                WHERE e.event_type = 'page_visit' AND e.browser_session_id IS NOT NULL AND e.created_at < :end
+                """ + internal + """
+                GROUP BY e.browser_session_id"""), {"end": end})).all()
+            # Пользователи с итогом поездки.
+            rider_rows = (await c.execute(text("""
+                SELECT u.id, COALESCE(u.channel_type, 'none') AS ch, MIN(e.created_at) AS first_summary
+                FROM experiment_events e JOIN users u ON u.id = e.user_id
+                WHERE e.event_type = 'summary_viewed' AND e.created_at < :end """ + internal + """
+                GROUP BY u.id, u.channel_type"""), {"end": end})).all()
+            trips = (await c.execute(text("""
+                SELECT t.user_id, t.created_at FROM trips t JOIN users u ON u.id = t.user_id
+                WHERE t.duration_seconds > 30 AND t.distance_km >= 1.0 AND t.created_at < :end """ + internal + """
+                ORDER BY t.user_id, t.created_at"""), {"end": end})).all()
+            orders = (await c.execute(text("""
+                SELECT p.user_id, p.tariff FROM pro_preorders p JOIN users u ON u.id = p.user_id
+                WHERE p.created_at < :end """ + internal), {"end": end})).all()
+    finally:
+        await engine.dispose()
 
     by_user_trips = {}
     for user_id, created in trips:
@@ -104,14 +106,15 @@ def build_rows(data):
     cells.append((DIAG[1], data[DIAG[0]], "none"))
 
     def ratio_rows(d, key):
-        na = "н/п" if key not in ("circle1",) else None  # Kрек определён только для 1-го круга
+        # Kрек определён только для 1-го круга: в остальных колонках — источник «н/п».
+        krek = pct(data["circle2"]["npep"], d["nride"]) if key == "circle1" else "н/п"
         return [
             ("(1) Nезд / Nпер", pct(d["nride"], d["npep"])),
             ("(2) Nезд,закр / Nезд", pct(d["closed"], d["nride"])),
             ("(3) Nакт / Nезд,закр", pct(d["active"], d["closed"])),
             ("(4) x из n по «Про» (Nакт)", pct(d["preorder"], d["active"])),
             ("(5) Платящие / заявки", pct(d["paying"], d["preorder"])),
-            ("(6) Kрек (рекомендации от 1-го круга)", pct(0, 0, na=na) if na else pct(data["circle2"]["npep"], d["nride"])),
+            ("(6) Kрек (рекомендации от 1-го круга)", krek),
         ]
 
     counters = [

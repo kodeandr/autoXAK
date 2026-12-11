@@ -1,13 +1,16 @@
 """Автотесты трекинга эксперимента КТ-3/КТ-4: атрибуция, корректные поездки, окно «Про», выгрузка."""
+import secrets
+import string
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import delete, select
 
 from app.core.security import create_access_token
 from app.models.db_models import ExperimentEvent, ProPreorder, Trip, User
-from app.core.database import async_session_factory
+from app.core.database import async_session_factory, engine
 from app.services.experiment import (
     EVENT_TYPES,
     TARIFFS,
@@ -21,6 +24,18 @@ from app.services.experiment import (
     sanitize_ref,
     transfer_attribution,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _dispose_engine():
+    """pytest-asyncio даёт function-scoped loop: пул asyncpg нужно опорожнять в том же loop,
+    где соединения открыты, иначе следующая тест-функция получит соединения, привязанные
+    к уже закрытому loop. Перед тестом пул сбрасывается без закрытия соединений:
+    соединения, оставшиеся от других модулей, живут в чужих (закрытых) loop."""
+    await engine.dispose(close=False)
+    yield
+    await engine.dispose()
+
 
 # ---------------------------------------------------------------------------
 # Классификация каналов (c1_* / r_* / cold_* / без метки)
@@ -122,6 +137,7 @@ def test_transfer_attribution_target_keeps_own_ref():
     guest = User(id="g2", is_guest=True)
     guest.initial_ref = "r_ab12cd"
     guest.channel_type = "circle2"
+    guest.is_internal_test = True
     target = User(id="t2", is_guest=False)
     target.initial_ref = "cold_pikabu"
     target.channel_type = "cold"
@@ -189,9 +205,11 @@ async def _cleanup_user(user_id):
         await session.commit()
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def experiment_user():
-    """Чистый пользователь для тестов про-окна; чистится после теста."""
+    """Чистый пользователь для тестов про-окна; чистится после теста.
+    pytest_asyncio.fixture нужен явно: pytest_asyncio.fixture для async-генератора
+    корректно входит в тот же function-scoped loop, что и сам тест."""
     user_id = f"exp_user_{uuid.uuid4().hex}"
     async with async_session_factory() as session:
         session.add(User(id=user_id, car_id="car", is_guest=False))
@@ -388,20 +406,34 @@ async def test_guest_merge_transfers_attribution_and_internal_flag(committed_cli
                                         json={"ref": "c1_vk", "internal_test": True},
                                         headers={"Authorization": ""})).json()
     guest_id = guest["user_id"]
+    # internal_test из /guest выставляется только при ALLOW_INTERNAL_TEST_FLAG=1 —
+    # проверяем именно перенос флага, выставляя его явно.
     async with async_session_factory() as session:
+        guest_row = await session.get(User, guest_id)
+        guest_row.is_internal_test = True
         session.add(Trip(id=str(uuid.uuid4()), user_id=guest_id, car_id="car",
                          duration_seconds=60, distance_km=1.5))
         await session.commit()
-    target = (await committed_client.post("/api/v1/auth/register",
-                                          json={"login": "expmerge1", "password": "password123",
+    # Маршрут слияния — /login: register создаёт аккаунт, login с guest_id переносит гостя.
+    login = "merge" + "".join(secrets.choice(string.ascii_lowercase) for _ in range(6))
+    account = (await committed_client.post("/api/v1/auth/register",
+                                          json={"login": login, "password": "password123"}))
+    assert account.status_code == 200, account.text
+    account_id = account.json()["user_id"]
+    merged = (await committed_client.post("/api/v1/auth/login",
+                                          json={"login": login, "password": "password123",
                                                 "guest_id": guest_id},
-                                          headers={"Authorization": "Bearer " + guest["token"]})).json()
+                                          headers={"Authorization": "Bearer " + guest["token"]}))
+    assert merged.status_code == 200, merged.text
+    target = merged.json()
     assert target["status"] == "ok"
     target_id = target["user_id"]
+    assert target_id == account_id
     async with async_session_factory() as session:
         user = await session.get(User, target_id)
         assert user.initial_ref == "c1_vk"
         assert user.channel_type == "circle1"
+        assert user.is_internal_test is True
         trips = await session.execute(select(Trip).where(Trip.user_id == target_id))
         assert len(trips.scalars().all()) == 1
         guest_row = await session.get(User, guest_id)
@@ -448,7 +480,9 @@ async def test_internal_account_full_chain_excluded_from_export():
         user = await session.get(User, user_id)
         session.add(Trip(id=str(uuid.uuid4()), user_id=user_id, car_id="car",
                          duration_seconds=600, distance_km=5.0, created_at=base + timedelta(days=2)))
+        await session.flush()  # autoflush=False: без flush поездка не попадёт в подсчёт
         status = await pro_offer_status(session, user_id)
+        # 30 с ровно и distance=1.0 — НЕ корректная; 20 с — тоже мимо; 600 с/5 км — корректная.
         assert status["correct_trips"] == 1
         assert status["show_offer"] is False  # оффер ждёт 3-ю корректную поездку
         # Дозаряжаем: ещё две корректные в окне, чтобы оффер сработал на 3-й.
@@ -458,6 +492,7 @@ async def test_internal_account_full_chain_excluded_from_export():
             Trip(id=str(uuid.uuid4()), user_id=user_id, car_id="car",
                  duration_seconds=600, distance_km=3.0, created_at=base + timedelta(days=4)),
         ])
+        await session.flush()
         status = await pro_offer_status(session, user_id)
         assert status["correct_trips"] == 3
         assert status["show_offer"] is True
@@ -529,6 +564,8 @@ def test_export_pct_zero_denominator_is_n_r():
 def test_export_pct_n_a_not_applicable():
     from scripts.export_kt4_stats import pct
     assert pct(1, 2, na="н/п") == "н/п"
+    # Нулевой знаменатель важнее «неприменимо»: считать нечего -> н/р.
+    assert pct(0, 0, na="н/п") == "н/р"
 
 
 def test_export_pct_normal_format_russian_decimal():
@@ -558,17 +595,21 @@ def test_build_rows_krek_only_for_first_circle():
     circle1_val = krek[header.index("1-й круг (circle1)")]
     circle2_val = krek[header.index("2-й круг (circle2)")]
     assert circle2_val == "н/п"          # Kрек определён только для 1-го круга
-    assert circle1_val != "н/р"         # знаменатель Nезд(1 круг) не нулевой
+    # Nпер 2-го круга над Nезд 1-го круга.
+    assert circle1_val == "10 / 4 (250,0 %)"
     # (2) Nезд,закр / Nезд: 3 из 4 закрытых.
     r2 = [row for row in rows if row[0] == "(2) Nезд,закр / Nезд"][0]
     assert r2[header.index("1-й круг (circle1)")] == "3 / 4 (75,0 %)"
     # (4) x из n: заявки 1 из 2 активных.
     r4 = [row for row in rows if row[0] == "(4) x из n по «Про» (Nакт)"][0]
     assert r4[header.index("1-й круг (circle1)")] == "1 / 2 (50,0 %)"
-    # Диагностическая строка none: Nпер=1, Nезд=0 -> (1) = н/р.
+    # Диагностическая строка none: Nпер=1, Nезд=0 — знаменатель не нулевой,
+    # поэтому (1) показывает честный 0 %, а н/р уходит строкам с Nезд=0 в знаменателе.
     r1 = [row for row in rows if row[0] == "(1) Nезд / Nпер"][0]
     none_col = r1[header.index("Без метки / спорные пересылки")]
-    assert none_col == "н/р"
+    assert none_col == "0 / 1 (0,0 %)"
+    r2 = [row for row in rows if row[0] == "(2) Nезд,закр / Nезд"][0]
+    assert r2[header.index("Без метки / спорные пересылки")] == "н/р"
 
 
 async def test_collect_seven_day_window_boundary():
@@ -583,6 +624,9 @@ async def test_collect_seven_day_window_boundary():
 
     async def _run(days_offset_trips, expect_active):
         user_id = "win_" + _uuid.uuid4().hex
+        cutoff = base + timedelta(days=14)
+        # База до вставки: в тестовой БД могут жить другие circle1-пользователи.
+        before = (await collect(DATABASE_URL, cutoff, True))["circle1"].copy()
         async with async_session_factory() as s:
             s.add(User(id=user_id, car_id="car", is_guest=False, channel_type="circle1",
                        initial_ref="c1_win"))
@@ -594,14 +638,15 @@ async def test_collect_seven_day_window_boundary():
                            duration_seconds=600, distance_km=5.0,
                            created_at=base + timedelta(days=d)))
             await s.commit()
-        cutoff = base + timedelta(days=14)
         data = await collect(DATABASE_URL, cutoff, True)
         row = data["circle1"]
-        assert row["nride"] == 1, "ожидался один Nезд"
+        delta = {f: row[f] - before[f] for f in row}
+        assert delta["nride"] == 1, "ожидался один Nезд"
+        assert delta["closed"] == 1, "окно 7 суток должно быть закрыто к срезу"
         if expect_active:
-            assert row["closed"] == 1 and row["active"] == 1, row
+            assert delta["active"] == 1, delta
         else:
-            assert row["active"] == 0, row
+            assert delta["active"] == 0, delta
         async with async_session_factory() as s:
             await s.execute(delete(ExperimentEvent).where(ExperimentEvent.user_id == user_id))
             await s.execute(delete(Trip).where(Trip.user_id == user_id))

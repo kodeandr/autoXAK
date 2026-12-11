@@ -75,8 +75,8 @@ def transfer_attribution(guest: User, target: User) -> None:
         target.channel_type = guest.channel_type or classify_channel(guest.initial_ref)
     elif not target.channel_type:
         target.channel_type = guest.channel_type or "none"
-    if guest.is_internal_test:
-        target.is_internal_test = True
+    # Флаг всегда нормализуется до bool: один раз TRUE — остаётся TRUE.
+    target.is_internal_test = bool(target.is_internal_test or guest.is_internal_test)
 
 
 def is_correct_trip(duration_seconds, distance_km) -> bool:
