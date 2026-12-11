@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../infrastructure/native/sensor_bridge.dart';
 import '../widgets/theme.dart';
 
-/// Permissions page — step-by-step permission onboarding modal
+/// Permission checks never open system dialogs; requests require an explicit tap.
 class PermissionsSheet extends StatefulWidget {
   const PermissionsSheet({super.key});
 
@@ -11,56 +14,219 @@ class PermissionsSheet extends StatefulWidget {
   State<PermissionsSheet> createState() => _PermissionsSheetState();
 }
 
-class _PermissionsSheetState extends State<PermissionsSheet> {
-  late Map<Permission, PermissionStatus> _statuses;
+class _PermissionsSheetState extends State<PermissionsSheet>
+    with WidgetsBindingObserver {
+  final Map<Permission, PermissionStatus> _statuses = {};
   bool _loadingPermissions = true;
+  bool _busy = false;
+  bool _ignoringBatteryOptimizations = false;
+  int? _androidSdk;
+  String? _error;
+
+  bool get _isAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  Permission get _motionPermission =>
+      _isAndroid ? Permission.activityRecognition : Permission.sensors;
+
+  List<Permission> get _permissions => [
+    Permission.locationWhenInUse,
+    Permission.locationAlways,
+    _motionPermission,
+    if (_isAndroid && (_androidSdk == null || _androidSdk! >= 33))
+      Permission.notification,
+  ];
 
   @override
   void initState() {
     super.initState();
-    _initializePermissions();
+    WidgetsBinding.instance.addObserver(this);
+    _loadStatuses();
   }
 
-  Future<void> _initializePermissions() async {
-    final permissions = [
-      Permission.location,
-      Permission.locationAlways,
-      Permission.locationWhenInUse,
-      if (Theme.of(context).platform == TargetPlatform.android)
-        Permission.notification,
-    ];
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 
-    final statuses = await Future.wait(
-      permissions.map((p) => p.request()),
-    );
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_busy && !_loadingPermissions) {
+      _loadStatuses();
+    }
+  }
 
+  Future<void> _loadStatuses({bool clearError = true}) async {
+    if (_busy) return;
     setState(() {
-      _statuses = Map.fromIterables(permissions, statuses);
-      _loadingPermissions = false;
+      _loadingPermissions = true;
+      if (clearError) _error = null;
     });
+    try {
+      if (_isAndroid) {
+        _androidSdk = await SensorBridge.methodChannel.invokeMethod<int>(
+          'getAndroidSdkVersion',
+        );
+      }
+      final statuses = <Permission, PermissionStatus>{};
+      for (final permission in _permissions) {
+        statuses[permission] = await permission.status;
+      }
+      final ignoringBattery =
+          !_isAndroid ||
+          await SensorBridge.methodChannel.invokeMethod<bool>(
+                'isIgnoringBatteryOptimizations',
+              ) ==
+              true;
+      if (!mounted) return;
+      setState(() {
+        _statuses.addAll(statuses);
+        _ignoringBatteryOptimizations = ignoringBattery;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось проверить разрешения. Попробуйте ещё раз.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingPermissions = false);
+    }
   }
 
-  Future<void> _requestPermission(Permission permission) async {
-    final status = await permission.request();
+  bool _granted(Permission permission) {
+    final status = _statuses[permission];
+    return status == PermissionStatus.granted ||
+        (permission == Permission.notification &&
+            status == PermissionStatus.provisional);
+  }
+
+  bool get _allGranted => _permissions.every(_granted);
+
+  Future<bool> _explain(String title, String explanation) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(explanation),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Не сейчас'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Продолжить'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  Future<void> _requestPermission(
+    Permission permission,
+    String title,
+    String explanation,
+  ) async {
+    if (_busy || _loadingPermissions) return;
     setState(() {
-      _statuses[permission] = status;
+      _busy = true;
+      _error = null;
     });
+    try {
+      if (_statuses[permission]?.isPermanentlyDenied == true ||
+          _statuses[permission]?.isRestricted == true) {
+        if (!await openAppSettings() && mounted) {
+          setState(() => _error = 'Не удалось открыть настройки приложения.');
+        }
+      } else {
+        if (!await _explain(title, explanation) || !mounted) return;
+        final status = await permission.request();
+        if (!mounted) return;
+        setState(() {
+          _statuses[permission] = status;
+          if (status.isDenied) {
+            _error =
+                'Доступ не предоставлен. Разрешение можно запросить повторно.';
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось запросить разрешение. Попробуйте ещё раз или откройте настройки приложения.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        await _loadStatuses(clearError: false);
+      }
+    }
   }
 
-  bool _allRequiredPermissionsSatisfied() {
-    final locationGranted = _statuses[Permission.location]?.isGranted ??
-        _statuses[Permission.locationWhenInUse]?.isGranted ??
-        false;
-    return locationGranted;
+  Future<void> _requestBatteryException() async {
+    if (_busy || _loadingPermissions) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (!await _explain(
+            'Работа в фоне',
+            'Чтобы запись не прерывалась при выключенном экране, разрешите приложению работать без ограничений батареи. Это необязательно, но рекомендуется для длинных поездок.',
+          ) ||
+          !mounted) {
+        return;
+      }
+      await SensorBridge.methodChannel.invokeMethod<void>(
+        'requestIgnoreBatteryOptimizations',
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось открыть настройки батареи. Уберите ограничения для приложения в настройках телефона.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        await _loadStatuses(clearError: false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final steps = [
+      (
+        Permission.locationWhenInUse,
+        'Геолокация во время использования',
+        'Нужна для записи маршрута и скорости. В системном окне выберите доступ во время использования приложения.',
+      ),
+      (
+        Permission.locationAlways,
+        'Фоновая геолокация «Всегда»',
+        'Нужна для продолжения записи маршрута при выключенном экране. Разрешите доступ «Всегда» в системном окне или настройках геолокации приложения.',
+      ),
+      (
+        _motionPermission,
+        'Датчики движения',
+        'Нужны для анализа ускорений, торможений и поворотов. Разрешите доступ к данным движения и физической активности.',
+      ),
+      if (_permissions.contains(Permission.notification))
+        (
+          Permission.notification,
+          'Уведомления',
+          'На устройствах с версией системы 13 и новее уведомление позволяет видеть, что запись поездки продолжается в фоне.',
+        ),
+    ];
     return Scaffold(
       backgroundColor: AppTheme.colorBgRoot,
       appBar: AppBar(
-        title: const Text('Permissions'),
+        title: const Text('Разрешения'),
         leading: IconButton(
+          tooltip: 'Закрыть',
           icon: const Icon(Icons.close),
           onPressed: () => context.pop(),
         ),
@@ -68,137 +234,126 @@ class _PermissionsSheetState extends State<PermissionsSheet> {
       body: _loadingPermissions
           ? const Center(child: CircularProgressIndicator())
           : SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Enable Location Tracking',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Подготовка к поездке',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Предоставьте разрешения по порядку. Системный запрос появится только после нажатия кнопки.',
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _error!,
+                      style: const TextStyle(color: AppTheme.colorAccentRed),
                     ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'To start recording your trips, we need access to your location.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: AppTheme.colorTextSecondary,
-                      ),
+                    TextButton(
+                      onPressed: _busy ? null : _loadStatuses,
+                      child: const Text('Проверить ещё раз'),
                     ),
-                    const SizedBox(height: 24),
-                    _buildPermissionTile(
-                      title: 'Background Location',
-                      subtitle: 'Required for trip recording',
-                      status: _statuses[Permission.locationAlways] ??
-                          _statuses[Permission.location] ??
-                          PermissionStatus.denied,
-                      onTap: () => _requestPermission(Permission.location),
-                    ),
+                  ],
+                  for (var i = 0; i < steps.length; i++) ...[
                     const SizedBox(height: 12),
                     _buildPermissionTile(
-                      title: 'Motion & Sensors',
-                      subtitle: 'Detects harsh braking and acceleration',
-                      status: PermissionStatus.granted,
-                      onTap: null,
+                      permission: steps[i].$1,
+                      title: '${i + 1}. ${steps[i].$2}',
+                      explanation: steps[i].$3,
+                      enabled:
+                          !_busy &&
+                          steps.take(i).every((step) => _granted(step.$1)),
                     ),
+                  ],
+                  if (_isAndroid) ...[
                     const SizedBox(height: 12),
-                    if (Theme.of(context).platform == TargetPlatform.android)
-                      _buildPermissionTile(
-                        title: 'Notifications',
-                        subtitle: 'Trip alerts and summaries',
-                        status: _statuses[Permission.notification] ??
-                            PermissionStatus.denied,
-                        onTap: () =>
-                            _requestPermission(Permission.notification),
-                      ),
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton(
-                        onPressed: _allRequiredPermissionsSatisfied()
-                            ? () {
-                                context.pop();
-                                context.push('/active_trip');
-                              }
-                            : null,
-                        child: const Text('Continue to Trip'),
+                    const Text('Работа без ограничений батареи'),
+                    const Text(
+                      'Рекомендуется для непрерывной записи при выключенном экране.',
+                    ),
+                    TextButton(
+                      onPressed:
+                          !_busy &&
+                              _allGranted &&
+                              !_ignoringBatteryOptimizations
+                          ? _requestBatteryException
+                          : null,
+                      child: Text(
+                        _ignoringBatteryOptimizations
+                            ? 'Ограничения батареи отключены'
+                            : 'Отключить оптимизацию батареи',
                       ),
                     ),
                   ],
-                ),
+                  if (_busy) const LinearProgressIndicator(),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: !_busy && _allGranted
+                          ? () => context.go('/active_trip')
+                          : null,
+                      child: const Text('Перейти к поездке'),
+                    ),
+                  ),
+                ],
               ),
             ),
     );
   }
 
   Widget _buildPermissionTile({
+    required Permission permission,
     required String title,
-    required String subtitle,
-    required PermissionStatus status,
-    required VoidCallback? onTap,
+    required String explanation,
+    required bool enabled,
   }) {
-    final isGranted = status.isGranted;
-    final isDenied = status.isDenied;
-    final isPermanentlyDenied = status.isPermanentlyDenied;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppTheme.colorBgCard,
-          borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-          border: Border.all(color: AppTheme.colorBorderCard),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              isGranted
-                  ? Icons.check_circle
-                  : isPermanentlyDenied
-                      ? Icons.block
-                      : Icons.info,
-              color: isGranted
-                  ? AppTheme.colorAccentGreen
-                  : isPermanentlyDenied
-                      ? AppTheme.colorAccentRed
-                      : AppTheme.colorAccentYellow,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: AppTheme.colorTextSecondary,
-                    ),
-                  ),
-                ],
+    final status = _statuses[permission];
+    final granted = _granted(permission);
+    final needsSettings =
+        status?.isPermanentlyDenied == true || status?.isRestricted == true;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppTheme.colorBgCard,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        border: Border.all(color: AppTheme.colorBorderCard),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            explanation,
+            style: const TextStyle(color: AppTheme.colorTextSecondary),
+          ),
+          if (granted)
+            const Text(
+              'Доступ разрешён',
+              style: TextStyle(color: AppTheme.colorAccentGreen),
+            )
+          else ...[
+            if (needsSettings)
+              const Text(
+                'Доступ ограничен в настройках. Измените разрешение в настройках приложения.',
               ),
+            if (!enabled && !_busy)
+              const Text('Сначала предоставьте предыдущее разрешение.'),
+            TextButton(
+              onPressed: enabled
+                  ? () => _requestPermission(permission, title, explanation)
+                  : null,
+              child: Text(needsSettings ? 'Открыть настройки' : 'Разрешить'),
             ),
-            if (isDenied || isPermanentlyDenied)
-              TextButton(
-                onPressed: onTap,
-                child: const Text('Grant'),
-              )
-            else if (isGranted)
-              const Icon(Icons.check, color: AppTheme.colorAccentGreen),
           ],
-        ),
+        ],
       ),
     );
   }
