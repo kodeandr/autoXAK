@@ -513,6 +513,7 @@ async def test_internal_account_full_chain_excluded_from_export():
                                 browser_session_id=None, initial_ref=None, trip_id=None,
                                 payload={"tariff": "yearly_2490"})
         ev.created_at = base + timedelta(days=6)
+        await session.flush()  # autoflush=False: без flush заявка не видна pro_offer_status
         status = await pro_offer_status(session, user_id)
         await session.commit()
     assert status["already_submitted"] is True
