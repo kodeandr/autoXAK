@@ -26,6 +26,7 @@ from app.core.logger import logger
 from app.api.auth import router as auth_router, _check_rate_limit
 from app.api.recordings import router as recordings_router
 from app.api.reference_math import router as reference_math_router
+from app.api.experiment import router as experiment_router
 from app.services.reference_math import VERSION as MATH_VERSION, trajectory_metrics, threshold_events
 
 from app.core.database import engine, get_db, initialize_schema
@@ -324,6 +325,7 @@ app = FastAPI(
 app.include_router(auth_router)
 app.include_router(recordings_router)
 app.include_router(reference_math_router)
+app.include_router(experiment_router)
 
 app.add_middleware(
     CORSMiddleware,

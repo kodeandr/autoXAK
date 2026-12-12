@@ -24,6 +24,7 @@ from app.api.dependencies import require_user, bearer
 from fastapi.security import HTTPAuthorizationCredentials
 from app.models.recordings import TripRecording, RecordingVehicle
 from app.models.db_models import CPALead
+from app.services.experiment import apply_ref, ensure_referral_code, transfer_attribution, sanitize_ref
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Аутентификация (Яндекс ID + Гость)"])
 
@@ -52,6 +53,8 @@ def _check_rate_limit(key: str, max_requests: int = 30, window_seconds: int = 60
 class GuestPayload(BaseModel):
     guest_id: Optional[str] = Field(default=None, max_length=64)
     car_id: Optional[str] = Field(default="haval_jolion_15t_4wd", max_length=100)
+    ref: Optional[str] = Field(default=None, max_length=128)
+    internal_test: Optional[bool] = None
 
 
 class HandshakePayload(BaseModel):
@@ -101,6 +104,7 @@ async def _merge_guest(db, guest, target):
         if await db.get(RecordingVehicle, target.id) is None:
             db.add(RecordingVehicle(user_id=target.id, profile=profile.profile))
         await db.delete(profile)
+    transfer_attribution(guest, target)
     guest.merged_into = target.id
 
 
@@ -139,6 +143,9 @@ async def register(payload: CredentialsPayload, db: AsyncSession = Depends(get_d
     user.name = payload.login
     user.hashed_password = await asyncio.to_thread(hash_password, payload.password)
     user.is_guest = False
+    if not user.channel_type:
+        user.channel_type = "none"
+    await ensure_referral_code(db, user)
     db.add(user)
     await db.commit()
     return _session_response(user, True)
@@ -348,7 +355,10 @@ async def continue_as_guest(
         service_cost_rub=9500.0,
         total_savings_rub=0.0,
         current_oil_wear_percent=0.0,
+        is_internal_test=bool(payload and payload.internal_test and os.getenv("ALLOW_INTERNAL_TEST_FLAG") == "1"),
     )
+    apply_ref(guest_user, payload.ref if payload else None)
+    await ensure_referral_code(db, guest_user)
     db.add(guest_user)
     await db.commit()
     await db.refresh(guest_user)

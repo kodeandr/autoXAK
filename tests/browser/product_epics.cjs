@@ -32,7 +32,10 @@ fs.mkdirSync(output,{recursive:true});
   }
   await page.setViewportSize({width:390,height:844});await page.goto(base+'/setup?edit=1');
   await page.waitForFunction(()=>document.getElementById('select-make').options.length>0);
+  // A make change repopulates models and resets the trim list to the first model, so the
+  // model must be chosen explicitly before its trims exist (Haval sorts Dargo, F7, Jolion).
   await page.selectOption('#select-make',{label:'Haval'});
+  await page.selectOption('#select-model',{label:'Jolion'});
   await page.selectOption('#select-trim','haval_jolion_15t_4wd');await page.fill('#registry-fuel','8.5');
   await page.evaluate(()=>saveRegistryVehicle());
   const profile=await(await page.request.get(`${base}/api/v1/users/${identity.user}/profile`,{headers:identity.headers})).json();

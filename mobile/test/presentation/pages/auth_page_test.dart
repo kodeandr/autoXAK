@@ -1,0 +1,67 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile/presentation/pages/auth_page.dart';
+import 'package:mobile/presentation/widgets/theme.dart';
+
+void main() {
+  group('AuthPage', () {
+    testWidgets('Welcome screen shows three buttons', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const AuthPage(),
+          ),
+        ),
+      );
+
+      expect(find.text('Начать как гость'), findsOneWidget);
+      expect(find.text('Вход'), findsOneWidget);
+      expect(find.text('Регистрация'), findsOneWidget);
+    });
+
+    testWidgets('Login screen shows login form', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const AuthPage(),
+          ),
+        ),
+      );
+
+      // Tap login button
+      await tester.tap(find.byType(OutlinedButton).first);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TextFormField), findsWidgets);
+      expect(find.text('Логин'), findsOneWidget);
+      expect(find.text('Пароль'), findsOneWidget);
+    });
+
+    testWidgets('Login form validates input', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const AuthPage(),
+          ),
+        ),
+      );
+
+      // Go to login by tapping first OutlinedButton
+      await tester.tap(find.byType(OutlinedButton).first);
+      await tester.pumpAndSettle();
+
+      // Find submit button and tap it with empty fields
+      final submitButton = find.byType(ElevatedButton);
+      expect(submitButton, findsWidgets);
+      await tester.tap(submitButton.first);
+      await tester.pumpAndSettle();
+
+      // Error message should appear
+      expect(find.byWidgetPredicate((w) => w is Text && w.data?.contains('символ') == true), findsAny);
+    });
+  });
+}

@@ -101,7 +101,16 @@ class User(Base):
     login = Column(String(15), nullable=True)
     merged_into = Column(String(64), nullable=True)
 
-    __table_args__ = (Index("ix_users_login", "login", unique=True),)
+    # Эксперимент КТ-3/КТ-4: атрибуция первого касания и исключение внутренних аккаунтов.
+    initial_ref = Column(String(128), nullable=True)
+    channel_type = Column(String(16), nullable=True)
+    referral_code = Column(String(16), nullable=True)
+    is_internal_test = Column(Boolean, default=False, nullable=False, server_default="false")
+
+    __table_args__ = (
+        Index("ix_users_login", "login", unique=True),
+        Index("ix_users_referral_code", "referral_code", unique=True),
+    )
 
     car_id = Column(String(100), default="haval_jolion_15t_4wd")
     car_name = Column(String(200), nullable=True)
@@ -210,6 +219,37 @@ class CPALead(Base):
     __table_args__ = (
         Index("ix_cpa_leads_user_partner", "user_id", "partner_id", unique=True),
     )
+
+
+class ExperimentEvent(Base):
+    """События пользовательского эксперимента (знаменатели Nпер, Nезд и воронка «Про»)."""
+    __tablename__ = "experiment_events"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String(64), nullable=True, index=True)
+    browser_session_id = Column(String(64), nullable=True, index=True)
+    event_type = Column(String(32), nullable=False)
+    initial_ref = Column(String(128), nullable=True)
+    channel_type = Column(String(16), nullable=True)
+    trip_id = Column(String(64), nullable=True)
+    payload_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        Index("ix_experiment_events_type_created", "event_type", "created_at"),
+    )
+
+
+class ProPreorder(Base):
+    __tablename__ = "pro_preorders"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    tariff = Column(String(16), nullable=False)
+    contact = Column(String(128), nullable=False)
+    channel_type = Column(String(16), nullable=True)
+    initial_ref = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class LoginAttempt(Base):

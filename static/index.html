@@ -1061,9 +1061,28 @@
 
             <div class="smoothness-bar"><span class="smoothness-label">Индекс плавности</span><span class="smoothness-val" id="sum-smooth">— / 100</span></div>
 
+            <div id="share-block" style="display:none;margin:12px 0;padding:10px 12px;border:1px solid #2a2e35;border-radius:12px;font-size:13px;color:#aab0b8;">
+                <div style="margin-bottom:8px;">Поделиться с другом</div>
+                <button type="button" id="share-copy-btn" onclick="copyShareLink()" style="background:none;border:1px solid #aab0b8;color:#e8eaed;border-radius:8px;padding:6px 10px;font-size:13px;">Скопировать ссылку</button>
+            </div>
+
             <button type="button" class="btn-lime-primary" onclick="claimToPiggyBank()" style="margin-top: 0;">
                 Зачислить в копилку
             </button>
+        </div>
+    </div>
+
+    <!-- Окно раннего предзаказа «Про» (после 3-й корректной поездки за 7 суток) -->
+    <div class="summary-modal-overlay" id="pro-modal">
+        <div class="summary-card">
+            <div class="summary-title">Расширенный тариф АвтоХАК Про</div>
+            <p style="font-size:14px;line-height:1.5;color:#c8ccd2;margin:8px 0 14px;">Разбор резких манёвров по поездкам, дорожный контекст 2ГИС и история за 30 дней. Первый месяц бесплатно, далее — 299 ₽/мес. или 2 490 ₽/год. Оставьте Telegram или email, чтобы зафиксировать ранний доступ.</p>
+            <label style="display:block;margin-bottom:6px;"><input type="radio" name="pro-tariff" value="monthly_299" checked> 299 ₽/мес.</label>
+            <label style="display:block;margin-bottom:12px;"><input type="radio" name="pro-tariff" value="yearly_2490"> 2 490 ₽/год</label>
+            <input type="text" id="pro-contact" maxlength="128" placeholder="@username или email" autocomplete="off" style="width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #2a2e35;background:#1a1d22;color:#e8eaed;margin-bottom:6px;">
+            <div id="pro-error" style="color:#ff8a80;font-size:12px;min-height:16px;margin-bottom:8px;"></div>
+            <button type="button" class="btn-lime-primary" id="pro-submit" onclick="submitProPreorder()" style="margin-top:0;">Оставить заявку</button>
+            <button type="button" onclick="closeProOffer()" style="width:100%;margin-top:8px;background:none;border:none;color:#aab0b8;padding:10px;">Позже</button>
         </div>
     </div>
 
@@ -1638,21 +1657,19 @@
                                 }
                             }
                         }
+                        const gpsGapMs = prevGpsTimeMs !== null ? (nowMs - prevGpsTimeMs) : 0;
                         currentLat = prevGpsLat = c.latitude;
                         currentLon = prevGpsLon = c.longitude;
                         prevGpsTimeMs = lastGpsFixMs = nowMs;
                         previousNativeSpeedMps = nativeSpeed;
                         currentSpeedMps = nativeSpeed ?? derivedSpeed;
 
-                        // Haversine & IMU reset across interruption (pause > 1.5s wall gap)
-                        if (hasRecentGps && (nowMs - prevGpsTimeMs) > 1500) {
-                            // GPS gap detected - don't add spurious distance from compressed dt
-                            // Just update last GPS coords without integrating distance for this gap
-                            // Reset shock/filter states to avoid false positives on resume
+                        // IMU filter reset across GPS interruption (pause > 1.5s wall gap)
+                        if (gpsGapMs > 1500) {
                             shockFiltered = 0;
                             shockQuietSince = 0;
                             shockArmed = true;
-                            gravInitialized = false; // will re-initialize from next gravity vector
+                            gravInitialized = false;
                         }
                     } else {
                         currentSpeedMps = 0;
@@ -1731,6 +1748,62 @@
         document.getElementById('sum-offline-banner').classList.toggle('visible',pending);
         document.getElementById('summary-modal').classList.add('active');
         try {localStorage.setItem('autoXAK_unclaimed_summary',JSON.stringify({user_id:payload.user_id,session_id:result.session_id,result,pending}));} catch(_) {}
+        if(!pending) experimentAfterSummary(result);
+    }
+
+    // ==================== ЭКСПЕРИМЕНТ: summary_viewed, «Поделиться», окно «Про» ====================
+    let experimentShareUrl='';
+    function experimentAfterSummary(result) {
+        if(!window.AutoXAKSession || !AutoXAKSession.trackEvent) return;
+        const sid=result&&result.session_id?String(result.session_id):null;
+        // summary_viewed: один раз на поездку и только для завершённой синхронизированной поездки.
+        try {
+            const key='autoxak_summary_viewed_'+sid;
+            if(sid && !localStorage.getItem(key)){localStorage.setItem(key,'1');AutoXAKSession.trackEvent('summary_viewed',{trip_id:sid});}
+        } catch(_) {}
+        AutoXAKSession.getExperimentStatus().then(status=>{
+            if(!status) return;
+            if(status.show_share){
+                experimentShareUrl=status.share_url||'';
+                document.getElementById('share-block').style.display=experimentShareUrl?'block':'none';
+            }
+            if(status.show_offer) openProOffer();
+        }).catch(()=>{});
+    }
+    async function copyShareLink() {
+        const button=document.getElementById('share-copy-btn');
+        try {
+            await navigator.clipboard.writeText(experimentShareUrl);
+            button.textContent='Ссылка скопирована';
+        } catch(_) {
+            window.prompt('Скопируйте ссылку:',experimentShareUrl);
+        }
+    }
+    function openProOffer() {
+        const modal=document.getElementById('pro-modal');
+        if(modal.classList.contains('active')) return;
+        modal.classList.add('active');
+        AutoXAKSession.trackEvent('pro_offer_shown');
+    }
+    function closeProOffer() {document.getElementById('pro-modal').classList.remove('active');}
+    async function submitProPreorder() {
+        const error=document.getElementById('pro-error'),button=document.getElementById('pro-submit');
+        const contact=document.getElementById('pro-contact').value.trim();
+        const tariff=document.querySelector('input[name="pro-tariff"]:checked').value;
+        error.textContent='';
+        AutoXAKSession.trackEvent('pro_offer_clicked',{payload:{tariff}});
+        if(!/^(@[A-Za-z0-9_]{5,32}|[^@\s]{1,64}@[^@\s]{1,128}\.[^@\s]{2,24})$/.test(contact)){
+            error.textContent='Укажите Telegram в формате @username или email';return;
+        }
+        button.disabled=true;
+        try {
+            const {response}=await AutoXAKSession.fetchJSON('/api/v1/experiment/pro-preorder',{method:'POST',
+                headers:{'Content-Type':'application/json',...AutoXAKSession.getAuthHeaders()},
+                body:JSON.stringify({tariff,contact})});
+            if(!response.ok) throw new Error('HTTP '+response.status);
+            closeProOffer();
+        } catch(_) {error.textContent='Не удалось сохранить заявку. Попробуйте позже.';}
+        finally {button.disabled=false;}
     }
     async function finishActiveTrip(endReason='user') {
         if(finishingTrip || (!tripActive && !pendingFinishedPayload)) return;
