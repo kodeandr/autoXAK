@@ -1,0 +1,30 @@
+workflows:
+  ios-unsigned-ipa:
+    name: iOS Unsigned IPA (Sideloadly)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Install dependencies and run tests
+        script: |
+          cd mobile
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
+      - name: Build unsigned iOS app (prod)
+        script: |
+          cd mobile
+          flutter build ios --release --no-codesign --dart-define=FLAVOR=prod
+      - name: Package unsigned IPA
+        script: |
+          cd mobile/build/ios/iphoneos
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R Runner.app Payload/
+          mkdir -p ../ipa
+          zip -r -y ../ipa/autoXAK-prod.ipa Payload
+    artifacts:
+      - mobile/build/ios/ipa/*.ipa
