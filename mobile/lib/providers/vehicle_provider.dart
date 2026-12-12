@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../data/datasources/local/app_database.dart';
 import 'dashboard_provider.dart';
 
@@ -43,12 +44,10 @@ class VehicleRepository {
   }
 }
 
-final vehicleRepositoryProvider = Provider((ref) {
-  final dbAsync = ref.watch(appDatabaseProvider);
-  return dbAsync.maybeWhen(
-    data: (db) => VehicleRepository(db),
-    orElse: () => VehicleRepository(AppDatabase()),
-  );
+final vehicleRepositoryProvider = FutureProvider<VehicleRepository>((
+  ref,
+) async {
+  return VehicleRepository(await ref.watch(appDatabaseProvider.future));
 });
 
 /// Current vehicle state notifier
@@ -57,7 +56,7 @@ class VehicleNotifier extends AsyncNotifier<RecordingVehicleRow?> {
 
   @override
   Future<RecordingVehicleRow?> build() async {
-    _repo = ref.watch(vehicleRepositoryProvider);
+    _repo = await ref.watch(vehicleRepositoryProvider.future);
     return null;
   }
 
@@ -68,6 +67,7 @@ class VehicleNotifier extends AsyncNotifier<RecordingVehicleRow?> {
   ) async {
     state = const AsyncValue.loading();
     try {
+      _repo = await ref.read(vehicleRepositoryProvider.future);
       await _repo.saveVehicle(userId, vehicleId, data);
       final updated = await _repo.getVehicle(userId);
       state = AsyncValue.data(updated);
@@ -79,5 +79,5 @@ class VehicleNotifier extends AsyncNotifier<RecordingVehicleRow?> {
 
 final vehicleProvider =
     AsyncNotifierProvider<VehicleNotifier, RecordingVehicleRow?>(
-  () => VehicleNotifier(),
-);
+      () => VehicleNotifier(),
+    );

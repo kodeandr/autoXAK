@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../domain/models/analytics_data.dart';
 import '../data/datasources/local/app_database.dart';
 import 'dashboard_provider.dart';
@@ -25,9 +27,8 @@ class AnalyticsRepository {
       'SELECT COUNT(*) as cnt FROM pending_trips WHERE user_id = ? AND status = ?',
       [userId, 'PENDING'],
     );
-    final pendingCount = (pendingRows.isNotEmpty
-        ? pendingRows.first['cnt'] as int?
-        : null) ?? 0;
+    final pendingCount =
+        (pendingRows.isNotEmpty ? pendingRows.first['cnt'] as int? : null) ?? 0;
 
     final trips = syncedRows.map((row) {
       final record = PendingTripRow.fromMap(row);
@@ -39,8 +40,8 @@ class AnalyticsRepository {
         id: record.sessionId,
         savings: (result['savings'] as num?)?.toDouble() ?? 0.0,
         date: DateTime.fromMillisecondsSinceEpoch(record.startedAtMs),
-        durationSeconds:
-            ((record.endedAtMs - record.startedAtMs) / 1000).toInt(),
+        durationSeconds: ((record.endedAtMs - record.startedAtMs) / 1000)
+            .toInt(),
         distanceKm: (result['distance_km'] as num?)?.toDouble() ?? 0.0,
         harshStarts: result['harsh_starts'] as int? ?? 0,
         harshBrakes: result['harsh_brakes'] as int? ?? 0,
@@ -52,8 +53,10 @@ class AnalyticsRepository {
       );
     }).toList();
 
-    final totalSavings =
-        trips.fold<double>(0.0, (sum, trip) => sum + trip.savings);
+    final totalSavings = trips.fold<double>(
+      0.0,
+      (sum, trip) => sum + trip.savings,
+    );
 
     return AnalyticsData(
       totalSavings: totalSavings,
@@ -64,17 +67,17 @@ class AnalyticsRepository {
   }
 }
 
-final analyticsRepositoryProvider = Provider((ref) {
-  final dbAsync = ref.watch(appDatabaseProvider);
-  return dbAsync.maybeWhen(
-    data: (db) => AnalyticsRepository(db),
-    orElse: () => AnalyticsRepository(AppDatabase()),
-  );
+final analyticsRepositoryProvider = FutureProvider<AnalyticsRepository>((
+  ref,
+) async {
+  return AnalyticsRepository(await ref.watch(appDatabaseProvider.future));
 });
 
 /// Analytics data provider
-final analyticsProvider =
-    FutureProvider.family<AnalyticsData, String>((ref, userId) async {
-  final repo = ref.watch(analyticsRepositoryProvider);
+final analyticsProvider = FutureProvider.family<AnalyticsData, String>((
+  ref,
+  userId,
+) async {
+  final repo = await ref.watch(analyticsRepositoryProvider.future);
   return repo.getAnalytics(userId);
 });

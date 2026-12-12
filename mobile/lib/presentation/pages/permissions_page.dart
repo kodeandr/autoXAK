@@ -1,3 +1,8 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../providers/auth_provider.dart';
+import '../../providers/recording_provider.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -7,14 +12,14 @@ import '../../infrastructure/native/sensor_bridge.dart';
 import '../widgets/theme.dart';
 
 /// Permission checks never open system dialogs; requests require an explicit tap.
-class PermissionsSheet extends StatefulWidget {
+class PermissionsSheet extends ConsumerStatefulWidget {
   const PermissionsSheet({super.key});
 
   @override
-  State<PermissionsSheet> createState() => _PermissionsSheetState();
+  ConsumerState<PermissionsSheet> createState() => _PermissionsSheetState();
 }
 
-class _PermissionsSheetState extends State<PermissionsSheet>
+class _PermissionsSheetState extends ConsumerState<PermissionsSheet>
     with WidgetsBindingObserver {
   final Map<Permission, PermissionStatus> _statuses = {};
   bool _loadingPermissions = true;
@@ -196,6 +201,32 @@ class _PermissionsSheetState extends State<PermissionsSheet>
     }
   }
 
+  Future<void> _startTrip() async {
+    final session = ref.read(authProvider).asData?.value;
+    if (session == null) {
+      context.go('/auth');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(recordingSessionProvider.notifier)
+          .startTrip(userId: session.userId, carId: session.carId);
+      if (mounted) context.go('/active_trip');
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Не удалось начать запись. Вернитесь на главный экран для восстановления.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final steps = [
@@ -293,9 +324,7 @@ class _PermissionsSheetState extends State<PermissionsSheet>
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: !_busy && _allGranted
-                          ? () => context.go('/active_trip')
-                          : null,
+                      onPressed: !_busy && _allGranted ? _startTrip : null,
                       child: const Text('Перейти к поездке'),
                     ),
                   ),

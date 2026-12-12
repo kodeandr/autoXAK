@@ -40,6 +40,7 @@ dependencies:
   dio: ^5.11.1
   flutter_secure_storage: ^11.2.0
   uuid: ^4.6.0
+  wakelock_plus: ^1.4.0
 
   # Milestone 2: Sensor pipeline, background execution & sync
   sqflite: ^2.3.0

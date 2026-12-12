@@ -1,128 +1,83 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile/presentation/pages/active_trip_page.dart';
+import 'package:mobile/data/datasources/local/app_database.dart';
 import 'package:mobile/presentation/pages/trip_summary_page.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
+import 'package:mobile/providers/recovery_provider.dart';
 
 void main() {
-  group('TripSummaryPage', () {
-    Widget buildWithMetrics(TripMetrics metrics) {
-      return ProviderScope(
+  testWidgets('Unsynced local trip never claims credited benefit', (
+    tester,
+  ) async {
+    const id = 'stored-session';
+    await tester.pumpWidget(
+      ProviderScope(
         overrides: [
-          tripMetricsProvider.overrideWith(
-            () => _FakeTripMetricsNotifier(metrics),
+          localTripProvider(id).overrideWith(
+            (ref) async => const PendingTripRow(
+              sessionId: id,
+              userId: 'owner',
+              carId: 'car',
+              startedAtMs: 1000000,
+              endedAtMs: 1061000,
+              createdAt: 1061000,
+              endReason: 'user',
+              status: 'PENDING',
+              uploadAttempts: 0,
+            ),
           ),
         ],
         child: MaterialApp(
           theme: AppTheme.buildTheme(),
+          home: const TripSummaryPage(sessionId: id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Поездка сохранена на устройстве'), findsOneWidget);
+    expect(
+      find.textContaining('Экономия ещё не рассчитана и не зачислена'),
+      findsOneWidget,
+    );
+    expect(find.text('Время поездки: 01:01'), findsOneWidget);
+    expect(find.text(id), findsOneWidget);
+    expect(find.text('Выгода сохранена'), findsNothing);
+    expect(find.text('Забрать в копилку'), findsNothing);
+  });
+
+  testWidgets('Missing trip cannot display stale live metrics', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(),
           home: const TripSummaryPage(),
         ),
-      );
-    }
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Поездка не найдена'), findsOneWidget);
+    expect(find.text('Выгода сохранена'), findsNothing);
+    expect(find.text('На главный экран'), findsOneWidget);
+  });
 
-    testWidgets('Renders synced server result — savings badge and amount',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 600,
-        distanceKm: 5.2,
-        estimatedSavingsRub: 48.75,
-        bumpCount: 1,
-        smoothnessScore: 92.0,
-        gpsLocked: true,
-        internetOnline: true,
-      );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
-      await tester.pumpAndSettle();
-
-      // Online mode: shows "Выгода сохранена"
-      expect(find.text('Выгода сохранена'), findsOneWidget);
-      expect(find.text('48.75 ₽'), findsOneWidget);
-
-      // Should NOT show offline banner
-      expect(find.text('Нет подключения. Данные сохранены и будут синхронизированы автоматически.'),
-          findsNothing);
-    });
-
-    testWidgets('Renders offline queued confirmation message when offline',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 300,
-        distanceKm: 2.1,
-        estimatedSavingsRub: 22.40,
-        bumpCount: 3,
-        smoothnessScore: 71.0,
-        gpsLocked: true,
-        internetOnline: false, // Offline
-      );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
-      await tester.pumpAndSettle();
-
-      // Offline mode: shows "Ожидает синхронизации"
-      expect(find.text('Ожидает синхронизации'), findsOneWidget);
-
-      // Shows offline banner
-      expect(
-          find.text(
-              'Нет подключения. Данные сохранены и будут синхронизированы автоматически.'),
-          findsOneWidget);
-    });
-
-    testWidgets('Displays distance and smoothness stats',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 1800,
-        distanceKm: 15.3,
-        estimatedSavingsRub: 150.00,
-        bumpCount: 0,
-        smoothnessScore: 100.0,
-        gpsLocked: true,
-        internetOnline: true,
-      );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
-      await tester.pumpAndSettle();
-
-      // Stats grid should contain distance
-      expect(find.textContaining('15.30 км'), findsOneWidget);
-
-      // Smoothness bar should show 100/100
-      expect(find.textContaining('100/100'), findsOneWidget);
-
-      // Collect to piggy bank button
-      expect(find.text('Забрать в копилку'), findsOneWidget);
-    });
-
-    testWidgets('Smoothness bar uses red color below 50',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 120,
-        distanceKm: 0.5,
-        estimatedSavingsRub: 5.00,
-        bumpCount: 10,
-        smoothnessScore: 30.0,
-        gpsLocked: true,
-        internetOnline: true,
-      );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('30/100'), findsOneWidget);
-
-      // LinearProgressIndicator should be present
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
-    });
+  testWidgets('Another owner sees no summary for an inaccessible session', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          localTripProvider('foreign-session')
+              .overrideWith((ref) async => null),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.buildTheme(),
+          home: const TripSummaryPage(sessionId: 'foreign-session'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Поездка не найдена'), findsOneWidget);
+    expect(find.text('foreign-session'), findsNothing);
   });
 }
-
-class _FakeTripMetricsNotifier extends TripMetricsNotifier {
-  final TripMetrics _initialMetrics;
-  _FakeTripMetricsNotifier(this._initialMetrics);
-
-  @override
-  TripMetrics build() => _initialMetrics;
-}
-

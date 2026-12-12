@@ -6,6 +6,9 @@
 library;
 
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -26,6 +29,8 @@ class ActiveTripRow {
   final int liveHarshBrakes;
   final int liveBumpsCount;
   final int createdAt;
+  final int? lastSampleTsMs;
+  final String? vehicleSnapshot;
 
   const ActiveTripRow({
     required this.sessionId,
@@ -40,45 +45,51 @@ class ActiveTripRow {
     required this.liveHarshBrakes,
     required this.liveBumpsCount,
     required this.createdAt,
+    this.lastSampleTsMs,
+    this.vehicleSnapshot,
   });
 
   factory ActiveTripRow.fromMap(Map<String, dynamic> m) => ActiveTripRow(
-        sessionId: m['session_id'] as String,
-        userId: m['user_id'] as String,
-        carId: m['car_id'] as String,
-        startedAtMs: m['started_at_ms'] as int,
-        startedAtWallMs: m['started_at_wall_ms'] as int,
-        accumulatedActiveMs: m['accumulated_active_ms'] as int? ?? 0,
-        lastCheckpointMs: m['last_checkpoint_ms'] as int,
-        liveDistanceKm: (m['live_distance_km'] as num?)?.toDouble() ?? 0.0,
-        liveHarshStarts: m['live_harsh_starts'] as int? ?? 0,
-        liveHarshBrakes: m['live_harsh_brakes'] as int? ?? 0,
-        liveBumpsCount: m['live_bumps_count'] as int? ?? 0,
-        createdAt: m['created_at'] as int,
-      );
+    sessionId: m['session_id'] as String,
+    userId: m['user_id'] as String,
+    carId: m['car_id'] as String,
+    startedAtMs: m['started_at_ms'] as int,
+    startedAtWallMs: m['started_at_wall_ms'] as int,
+    accumulatedActiveMs: m['accumulated_active_ms'] as int? ?? 0,
+    lastCheckpointMs: m['last_checkpoint_ms'] as int,
+    liveDistanceKm: (m['live_distance_km'] as num?)?.toDouble() ?? 0.0,
+    liveHarshStarts: m['live_harsh_starts'] as int? ?? 0,
+    liveHarshBrakes: m['live_harsh_brakes'] as int? ?? 0,
+    liveBumpsCount: m['live_bumps_count'] as int? ?? 0,
+    lastSampleTsMs: m['last_sample_ts_ms'] as int?,
+    vehicleSnapshot: m['vehicle_snapshot'] as String?,
+    createdAt: m['created_at'] as int,
+  );
 
   Map<String, dynamic> toMap() => {
-        'session_id': sessionId,
-        'user_id': userId,
-        'car_id': carId,
-        'started_at_ms': startedAtMs,
-        'started_at_wall_ms': startedAtWallMs,
-        'accumulated_active_ms': accumulatedActiveMs,
-        'last_checkpoint_ms': lastCheckpointMs,
-        'live_distance_km': liveDistanceKm,
-        'live_harsh_starts': liveHarshStarts,
-        'live_harsh_brakes': liveHarshBrakes,
-        'live_bumps_count': liveBumpsCount,
-        'created_at': createdAt,
-      };
+    'session_id': sessionId,
+    'user_id': userId,
+    'car_id': carId,
+    'started_at_ms': startedAtMs,
+    'started_at_wall_ms': startedAtWallMs,
+    'accumulated_active_ms': accumulatedActiveMs,
+    'last_checkpoint_ms': lastCheckpointMs,
+    'live_distance_km': liveDistanceKm,
+    'live_harsh_starts': liveHarshStarts,
+    'live_harsh_brakes': liveHarshBrakes,
+    'live_bumps_count': liveBumpsCount,
+    'last_sample_ts_ms': lastSampleTsMs,
+    'vehicle_snapshot': vehicleSnapshot,
+    'created_at': createdAt,
+  };
 }
 
 class ActiveTripChunkRow {
   final String sessionId;
   final int sequence;
   final String telemetryStream; // JSON
-  final String gpsSamples;      // JSON
-  final String motionSamples;   // JSON
+  final String gpsSamples; // JSON
+  final String motionSamples; // JSON
   final int minTimestampMs;
   final int maxTimestampMs;
   final int pointCount;
@@ -110,16 +121,16 @@ class ActiveTripChunkRow {
       );
 
   Map<String, dynamic> toMap() => {
-        'session_id': sessionId,
-        'sequence': sequence,
-        'telemetry_stream': telemetryStream,
-        'gps_samples': gpsSamples,
-        'motion_samples': motionSamples,
-        'min_timestamp_ms': minTimestampMs,
-        'max_timestamp_ms': maxTimestampMs,
-        'point_count': pointCount,
-        'created_at': createdAt,
-      };
+    'session_id': sessionId,
+    'sequence': sequence,
+    'telemetry_stream': telemetryStream,
+    'gps_samples': gpsSamples,
+    'motion_samples': motionSamples,
+    'min_timestamp_ms': minTimestampMs,
+    'max_timestamp_ms': maxTimestampMs,
+    'point_count': pointCount,
+    'created_at': createdAt,
+  };
 }
 
 class PendingTripRow {
@@ -129,6 +140,8 @@ class PendingTripRow {
   final int startedAtMs;
   final int endedAtMs;
   final int createdAt;
+  final int? lastSampleTsMs;
+  final String? vehicleSnapshot;
   final String? telemetryStream;
   final String? gpsSamples;
   final String? motionSamples;
@@ -146,6 +159,8 @@ class PendingTripRow {
     required this.startedAtMs,
     required this.endedAtMs,
     required this.createdAt,
+    this.lastSampleTsMs,
+    this.vehicleSnapshot,
     this.telemetryStream,
     this.gpsSamples,
     this.motionSamples,
@@ -158,40 +173,44 @@ class PendingTripRow {
   });
 
   factory PendingTripRow.fromMap(Map<String, dynamic> m) => PendingTripRow(
-        sessionId: m['session_id'] as String,
-        userId: m['user_id'] as String,
-        carId: m['car_id'] as String,
-        startedAtMs: m['started_at_ms'] as int,
-        endedAtMs: m['ended_at_ms'] as int,
-        createdAt: m['created_at'] as int,
-        telemetryStream: m['telemetry_stream'] as String?,
-        gpsSamples: m['gps_samples'] as String?,
-        motionSamples: m['motion_samples'] as String?,
-        endReason: m['end_reason'] as String,
-        status: m['status'] as String,
-        uploadAttempts: m['upload_attempts'] as int? ?? 0,
-        lastError: m['last_error'] as String?,
-        lastAttemptAt: m['last_attempt_at'] as int?,
-        serverResult: m['server_result'] as String?,
-      );
+    sessionId: m['session_id'] as String,
+    userId: m['user_id'] as String,
+    carId: m['car_id'] as String,
+    startedAtMs: m['started_at_ms'] as int,
+    endedAtMs: m['ended_at_ms'] as int,
+    lastSampleTsMs: m['last_sample_ts_ms'] as int?,
+    vehicleSnapshot: m['vehicle_snapshot'] as String?,
+    createdAt: m['created_at'] as int,
+    telemetryStream: m['telemetry_stream'] as String?,
+    gpsSamples: m['gps_samples'] as String?,
+    motionSamples: m['motion_samples'] as String?,
+    endReason: m['end_reason'] as String,
+    status: m['status'] as String,
+    uploadAttempts: m['upload_attempts'] as int? ?? 0,
+    lastError: m['last_error'] as String?,
+    lastAttemptAt: m['last_attempt_at'] as int?,
+    serverResult: m['server_result'] as String?,
+  );
 
   Map<String, dynamic> toMap() => {
-        'session_id': sessionId,
-        'user_id': userId,
-        'car_id': carId,
-        'started_at_ms': startedAtMs,
-        'ended_at_ms': endedAtMs,
-        'created_at': createdAt,
-        'telemetry_stream': telemetryStream,
-        'gps_samples': gpsSamples,
-        'motion_samples': motionSamples,
-        'end_reason': endReason,
-        'status': status,
-        'upload_attempts': uploadAttempts,
-        'last_error': lastError,
-        'last_attempt_at': lastAttemptAt,
-        'server_result': serverResult,
-      };
+    'session_id': sessionId,
+    'user_id': userId,
+    'car_id': carId,
+    'started_at_ms': startedAtMs,
+    'ended_at_ms': endedAtMs,
+    'last_sample_ts_ms': lastSampleTsMs,
+    'vehicle_snapshot': vehicleSnapshot,
+    'created_at': createdAt,
+    'telemetry_stream': telemetryStream,
+    'gps_samples': gpsSamples,
+    'motion_samples': motionSamples,
+    'end_reason': endReason,
+    'status': status,
+    'upload_attempts': uploadAttempts,
+    'last_error': lastError,
+    'last_attempt_at': lastAttemptAt,
+    'server_result': serverResult,
+  };
 }
 
 class PendingChunkRow {
@@ -218,28 +237,28 @@ class PendingChunkRow {
   });
 
   factory PendingChunkRow.fromMap(Map<String, dynamic> m) => PendingChunkRow(
-        sessionId: m['session_id'] as String,
-        sequence: m['sequence'] as int,
-        payloadHash: m['payload_hash'] as String,
-        gpsSamples: m['gps_samples'] as String?,
-        motionSamples: m['motion_samples'] as String?,
-        minTimestampMs: m['min_timestamp_ms'] as int?,
-        maxTimestampMs: m['max_timestamp_ms'] as int?,
-        createdAt: m['created_at'] as int,
-        status: m['status'] as String? ?? 'PENDING',
-      );
+    sessionId: m['session_id'] as String,
+    sequence: m['sequence'] as int,
+    payloadHash: m['payload_hash'] as String,
+    gpsSamples: m['gps_samples'] as String?,
+    motionSamples: m['motion_samples'] as String?,
+    minTimestampMs: m['min_timestamp_ms'] as int?,
+    maxTimestampMs: m['max_timestamp_ms'] as int?,
+    createdAt: m['created_at'] as int,
+    status: m['status'] as String? ?? 'PENDING',
+  );
 
   Map<String, dynamic> toMap() => {
-        'session_id': sessionId,
-        'sequence': sequence,
-        'payload_hash': payloadHash,
-        'gps_samples': gpsSamples,
-        'motion_samples': motionSamples,
-        'min_timestamp_ms': minTimestampMs,
-        'max_timestamp_ms': maxTimestampMs,
-        'created_at': createdAt,
-        'status': status,
-      };
+    'session_id': sessionId,
+    'sequence': sequence,
+    'payload_hash': payloadHash,
+    'gps_samples': gpsSamples,
+    'motion_samples': motionSamples,
+    'min_timestamp_ms': minTimestampMs,
+    'max_timestamp_ms': maxTimestampMs,
+    'created_at': createdAt,
+    'status': status,
+  };
 }
 
 class RecordingVehicleRow {
@@ -288,19 +307,19 @@ class RecordingVehicleRow {
       );
 
   Map<String, dynamic> toMap() => {
-        'user_id': userId,
-        'vehicle_id': vehicleId,
-        'make': make,
-        'model': model,
-        'year': year,
-        'transmission': transmission,
-        'fuel_type': fuelType,
-        'mass_kg': massKg,
-        'displacement_l': displacementL,
-        'turbo': turbo,
-        'created_at': createdAt,
-        'updated_at': updatedAt,
-      };
+    'user_id': userId,
+    'vehicle_id': vehicleId,
+    'make': make,
+    'model': model,
+    'year': year,
+    'transmission': transmission,
+    'fuel_type': fuelType,
+    'mass_kg': massKg,
+    'displacement_l': displacementL,
+    'turbo': turbo,
+    'created_at': createdAt,
+    'updated_at': updatedAt,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -309,19 +328,15 @@ class RecordingVehicleRow {
 
 class AppDatabase {
   static const _dbName = 'autoXAK_recording.db';
-  static const _schemaVersion = 1;
+  static const _schemaVersion = 2;
 
   final String? _customDbPath;
-  Database? _db;
+  Future<Database>? _opening;
 
   AppDatabase({String? customDbPath}) : _customDbPath = customDbPath;
 
   /// Open (or create) the database.
-  Future<Database> get db async {
-    if (_db != null) return _db!;
-    _db = await _open();
-    return _db!;
-  }
+  Future<Database> get db => _opening ??= _open();
 
   static Future<AppDatabase> open({String? customDbPath}) async {
     final instance = AppDatabase(customDbPath: customDbPath);
@@ -330,24 +345,24 @@ class AppDatabase {
   }
 
   Future<Database> _open() async {
-    // Desktop (Windows/Linux) uses sqflite_common_ffi.
+    final DatabaseFactory factory;
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
       sqfliteFfiInit();
-      databaseFactory = databaseFactoryFfi;
+      factory = databaseFactoryFfi;
+    } else {
+      // Android/iOS register the native sqflite factory at plugin startup.
+      factory = databaseFactory;
     }
-
-    final dbPath = _customDbPath ?? await _getDefaultPath();
-    return openDatabase(
+    final dbPath =
+        _customDbPath ?? '${await factory.getDatabasesPath()}/$_dbName';
+    return factory.openDatabase(
       dbPath,
-      version: _schemaVersion,
-      onCreate: _onCreate,
-      onUpgrade: _onUpgrade,
+      options: OpenDatabaseOptions(
+        version: _schemaVersion,
+        onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
+      ),
     );
-  }
-
-  Future<String> _getDefaultPath() async {
-    final path = await getDatabasesPath();
-    return '$path/$_dbName';
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -364,7 +379,9 @@ class AppDatabase {
         live_harsh_starts INTEGER NOT NULL DEFAULT 0,
         live_harsh_brakes INTEGER NOT NULL DEFAULT 0,
         live_bumps_count INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        last_sample_ts_ms INTEGER,
+        vehicle_snapshot TEXT
       )
     ''');
 
@@ -399,7 +416,9 @@ class AppDatabase {
         upload_attempts INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
         last_attempt_at INTEGER,
-        server_result TEXT
+        server_result TEXT,
+        last_sample_ts_ms INTEGER,
+        vehicle_snapshot TEXT
       )
     ''');
 
@@ -434,153 +453,472 @@ class AppDatabase {
         updated_at INTEGER NOT NULL
       )
     ''');
+    await _createIndexes(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    // Future migrations go here.
+    if (oldVersion < 2) {
+      for (final table in ['active_trip', 'pending_trips']) {
+        await db.execute(
+          'ALTER TABLE $table ADD COLUMN last_sample_ts_ms INTEGER',
+        );
+        await db.execute('ALTER TABLE $table ADD COLUMN vehicle_snapshot TEXT');
+      }
+      await _createIndexes(db);
+    }
   }
 
-  Future<void> close() async => (await db).close();
+  Future<void> _createIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_pending_trips_user_status_created '
+      'ON pending_trips(user_id, status, created_at)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_active_chunks_session_seq '
+      'ON active_trip_chunks(session_id, sequence)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_pending_chunks_session_seq '
+      'ON pending_chunks(session_id, sequence)',
+    );
+  }
 
-  // ── active_trip ──────────────────────────────────────────────
+  Future<void> close() async {
+    final opening = _opening;
+    if (opening != null) await (await opening).close();
+    _opening = null;
+  }
 
-  Future<ActiveTripRow?> getActiveTrip(String sessionId) async {
+  // Every session operation requires an owner, including child-table access.
+  Future<ActiveTripRow?> getActiveTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
     final rows = await (await db).query(
       'active_trip',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: 'session_id = ? AND user_id = ?',
+      whereArgs: [sessionId, userId],
     );
     return rows.isEmpty ? null : ActiveTripRow.fromMap(rows.first);
   }
 
-  Future<ActiveTripRow?> getAnyActiveTrip() async {
-    final rows = await (await db).query('active_trip', limit: 1);
+  Future<ActiveTripRow?> getAnyActiveTrip(String userId) async {
+    final rows = await (await db).query(
+      'active_trip',
+      where: 'user_id = ?',
+      whereArgs: [userId],
+      orderBy: 'created_at ASC',
+      limit: 1,
+    );
     return rows.isEmpty ? null : ActiveTripRow.fromMap(rows.first);
   }
 
-  Future<void> insertActiveTrip(ActiveTripRow row) async =>
-      (await db).insert('active_trip', row.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace);
+  Future<void> insertActiveTrip(ActiveTripRow row) async {
+    await (await db).transaction((txn) async {
+      final existing = await txn.query(
+        'active_trip',
+        where: 'user_id = ?',
+        whereArgs: [row.userId],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        throw StateError('Owner already has an active trip');
+      }
+      await txn.insert('active_trip', row.toMap());
+    });
+  }
 
-  Future<void> updateActiveTrip(Map<String, dynamic> values, String sessionId) async =>
-      (await db).update('active_trip', values,
-          where: 'session_id = ?', whereArgs: [sessionId]);
+  void _validateUpdate(Map<String, dynamic> values, Set<String> allowed) {
+    if (values.keys.any((key) => !allowed.contains(key))) {
+      throw ArgumentError('Cannot change trip identity or immutable data');
+    }
+  }
 
-  Future<void> deleteActiveTrip(String sessionId) async =>
-      (await db).delete('active_trip',
-          where: 'session_id = ?', whereArgs: [sessionId]);
+  Future<void> updateActiveTrip(
+    Map<String, dynamic> values,
+    String sessionId, {
+    required String userId,
+  }) async {
+    _validateUpdate(values, {
+      'accumulated_active_ms',
+      'last_checkpoint_ms',
+      'last_sample_ts_ms',
+      'live_distance_km',
+      'live_harsh_starts',
+      'live_harsh_brakes',
+      'live_bumps_count',
+    });
+    await (await db).update(
+      'active_trip',
+      values,
+      where: 'session_id = ? AND user_id = ?',
+      whereArgs: [sessionId, userId],
+    );
+  }
 
-  // ── active_trip_chunks ───────────────────────────────────────
+  Future<void> deleteActiveTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
+    await (await db).transaction((txn) async {
+      await txn.delete(
+        'active_trip_chunks',
+        where: _activeChunksWhere,
+        whereArgs: [sessionId, userId],
+      );
+      await txn.delete(
+        'active_trip',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [sessionId, userId],
+      );
+    });
+  }
 
-  Future<void> insertChunk(ActiveTripChunkRow row) async =>
-      (await db).insert('active_trip_chunks', row.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.ignore);
+  static const _activeChunksWhere =
+      'session_id = ? AND EXISTS '
+      '(SELECT 1 FROM active_trip p WHERE p.session_id = active_trip_chunks.session_id AND p.user_id = ?)';
+  static const _pendingChunksWhere =
+      'session_id = ? AND EXISTS '
+      '(SELECT 1 FROM pending_trips p WHERE p.session_id = pending_chunks.session_id AND p.user_id = ?)';
 
-  Future<List<ActiveTripChunkRow>> getChunksForTrip(String sessionId) async {
+  Future<void> insertChunk(
+    ActiveTripChunkRow row, {
+    required String userId,
+  }) async {
+    await (await db).transaction((txn) async {
+      final owner = await txn.query(
+        'active_trip',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [row.sessionId, userId],
+      );
+      if (owner.isEmpty) throw StateError('Active trip not found for owner');
+      await txn.insert('active_trip_chunks', row.toMap());
+      await txn.update(
+        'active_trip',
+        {
+          'last_checkpoint_ms': row.createdAt,
+          'last_sample_ts_ms': row.maxTimestampMs,
+        },
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [row.sessionId, userId],
+      );
+    });
+  }
+
+  Future<List<ActiveTripChunkRow>> getChunksForTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
     final rows = await (await db).query(
       'active_trip_chunks',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: _activeChunksWhere,
+      whereArgs: [sessionId, userId],
       orderBy: 'sequence ASC',
     );
     return rows.map(ActiveTripChunkRow.fromMap).toList();
   }
 
-  Future<int> countChunksForTrip(String sessionId) async {
-    final r = await (await db).rawQuery(
-        'SELECT COUNT(*) AS c FROM active_trip_chunks WHERE session_id = ?',
-        [sessionId]);
-    return (r.first['c'] as int?) ?? 0;
+  Future<int> countChunksForTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
+    final rows = await (await db).rawQuery(
+      'SELECT COUNT(*) AS c FROM active_trip_chunks '
+      'WHERE $_activeChunksWhere',
+      [sessionId, userId],
+    );
+    return rows.first['c'] as int;
   }
 
-  Future<void> deleteChunksForTrip(String sessionId) async =>
-      (await db).delete('active_trip_chunks',
-          where: 'session_id = ?', whereArgs: [sessionId]);
-
-  // ── pending_trips ────────────────────────────────────────────
+  Future<void> deleteChunksForTrip(
+    String sessionId, {
+    required String userId,
+  }) async => (await db).delete(
+    'active_trip_chunks',
+    where: _activeChunksWhere,
+    whereArgs: [sessionId, userId],
+  );
 
   Future<void> insertPendingTrip(PendingTripRow row) async =>
-      (await db).insert('pending_trips', row.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.ignore);
+      (await db).insert('pending_trips', row.toMap());
 
-  Future<List<PendingTripRow>> getPendingTrips() async {
+  Future<List<PendingTripRow>> getPendingTrips(
+    String userId, {
+    List<String>? statuses,
+  }) async {
+    final selected = statuses ?? ['PENDING'];
+    if (selected.isEmpty) return [];
     final rows = await (await db).query(
       'pending_trips',
-      where: "status = 'PENDING'",
+      where:
+          'user_id = ? AND status IN (${List.filled(selected.length, '?').join(',')})',
+      whereArgs: [userId, ...selected],
       orderBy: 'created_at ASC',
     );
     return rows.map(PendingTripRow.fromMap).toList();
   }
 
-  Future<PendingTripRow?> getPendingTrip(String sessionId) async {
+  Future<PendingTripRow?> getPendingTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
     final rows = await (await db).query(
       'pending_trips',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: 'session_id = ? AND user_id = ?',
+      whereArgs: [sessionId, userId],
     );
     return rows.isEmpty ? null : PendingTripRow.fromMap(rows.first);
   }
 
-  Future<void> updatePendingTripStatus(String sessionId, String status) async =>
-      (await db).update(
-        'pending_trips',
-        {'status': status},
-        where: 'session_id = ?',
-        whereArgs: [sessionId],
-      );
+  Future<void> updatePendingTripStatus(
+    String sessionId,
+    String status, {
+    required String userId,
+  }) => updatePendingTrip(sessionId, {'status': status}, userId: userId);
 
   Future<void> updatePendingTrip(
-      String sessionId, Map<String, dynamic> values) async =>
-      (await db).update(
-        'pending_trips',
-        values,
-        where: 'session_id = ?',
-        whereArgs: [sessionId],
+    String sessionId,
+    Map<String, dynamic> values, {
+    required String userId,
+  }) async {
+    _validateUpdate(values, {
+      'status',
+      'upload_attempts',
+      'last_error',
+      'last_attempt_at',
+      'server_result',
+    });
+    await (await db).update(
+      'pending_trips',
+      values,
+      where: 'session_id = ? AND user_id = ?',
+      whereArgs: [sessionId, userId],
+    );
+  }
+
+  Future<void> deletePendingTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
+    await (await db).transaction((txn) async {
+      await txn.delete(
+        'pending_chunks',
+        where: _pendingChunksWhere,
+        whereArgs: [sessionId, userId],
       );
+      await txn.delete(
+        'pending_trips',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [sessionId, userId],
+      );
+    });
+  }
 
-  Future<void> deletePendingTrip(String sessionId) async =>
-      (await db).delete('pending_trips',
-          where: 'session_id = ?', whereArgs: [sessionId]);
-
-  // ── pending_chunks ───────────────────────────────────────────
-
-  Future<void> insertPendingChunk(PendingChunkRow row) async =>
-      (await db).insert('pending_chunks', row.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.ignore);
+  Future<void> insertPendingChunk(
+    PendingChunkRow row, {
+    required String userId,
+  }) async {
+    await (await db).transaction((txn) async {
+      final owner = await txn.query(
+        'pending_trips',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [row.sessionId, userId],
+      );
+      if (owner.isEmpty) throw StateError('Pending trip not found for owner');
+      await txn.insert('pending_chunks', row.toMap());
+    });
+  }
 
   Future<PendingChunkRow?> getPendingChunk(
-      String sessionId, int sequence) async {
+    String sessionId,
+    int sequence, {
+    required String userId,
+  }) async {
     final rows = await (await db).query(
       'pending_chunks',
-      where: 'session_id = ? AND sequence = ?',
-      whereArgs: [sessionId, sequence],
+      where: '$_pendingChunksWhere AND sequence = ?',
+      whereArgs: [sessionId, userId, sequence],
     );
     return rows.isEmpty ? null : PendingChunkRow.fromMap(rows.first);
   }
 
   Future<List<PendingChunkRow>> getPendingChunksForTrip(
-      String sessionId) async {
+    String sessionId, {
+    required String userId,
+  }) async {
     final rows = await (await db).query(
       'pending_chunks',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: _pendingChunksWhere,
+      whereArgs: [sessionId, userId],
       orderBy: 'sequence ASC',
     );
     return rows.map(PendingChunkRow.fromMap).toList();
   }
 
   Future<void> updatePendingChunkStatus(
-      String sessionId, int sequence, String status) async =>
-      (await db).update(
-        'pending_chunks',
-        {'status': status},
-        where: 'session_id = ? AND sequence = ?',
-        whereArgs: [sessionId, sequence],
-      );
+    String sessionId,
+    int sequence,
+    String status, {
+    required String userId,
+  }) async => (await db).update(
+    'pending_chunks',
+    {'status': status},
+    where: '$_pendingChunksWhere AND sequence = ?',
+    whereArgs: [sessionId, userId, sequence],
+  );
 
-  Future<void> deletePendingChunksForTrip(String sessionId) async =>
-      (await db).delete('pending_chunks',
-          where: 'session_id = ?', whereArgs: [sessionId]);
+  Future<void> deletePendingChunksForTrip(
+    String sessionId, {
+    required String userId,
+  }) async => (await db).delete(
+    'pending_chunks',
+    where: _pendingChunksWhere,
+    whereArgs: [sessionId, userId],
+  );
+
+  /// Move the complete immutable recording and remove the active state atomically.
+  /// Recovery deliberately ends at persisted data, never at the restart wall clock.
+  Future<PendingTripRow> finalizeActiveTripToPending({
+    required String sessionId,
+    required String userId,
+    required String endReason,
+    int? endedAtMs,
+  }) async {
+    return (await db).transaction((txn) async {
+      final rows = await txn.query(
+        'active_trip',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [sessionId, userId],
+      );
+      if (rows.isEmpty) throw StateError('Active trip not found for owner');
+      final active = ActiveTripRow.fromMap(rows.single);
+      final chunks = await txn.query(
+        'active_trip_chunks',
+        where: _activeChunksWhere,
+        whereArgs: [sessionId, userId],
+        orderBy: 'sequence ASC',
+      );
+      final lastTs = chunks.isEmpty
+          ? null
+          : chunks.last['max_timestamp_ms'] as int;
+      final legacy = <dynamic>[];
+      for (final chunk in chunks) {
+        legacy.addAll(jsonDecode(chunk['telemetry_stream'] as String) as List);
+      }
+      final pending = PendingTripRow(
+        sessionId: sessionId,
+        userId: userId,
+        carId: active.carId,
+        startedAtMs: active.startedAtMs,
+        endedAtMs: endedAtMs ?? lastTs ?? active.createdAt + 1000,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+        endReason: endReason,
+        status: 'PENDING',
+        uploadAttempts: 0,
+        telemetryStream: legacy.isEmpty ? null : jsonEncode(legacy),
+        lastSampleTsMs: lastTs,
+        vehicleSnapshot: active.vehicleSnapshot,
+      );
+      await txn.insert('pending_trips', pending.toMap());
+      for (final chunk in chunks) {
+        final gps = chunk['gps_samples'] as String;
+        final motion = chunk['motion_samples'] as String;
+        final hash = sha256
+            .convert(
+              utf8.encode(
+                jsonEncode({
+                  'gps': jsonDecode(gps),
+                  'motion': jsonDecode(motion),
+                }),
+              ),
+            )
+            .toString();
+        await txn.insert(
+          'pending_chunks',
+          PendingChunkRow(
+            sessionId: sessionId,
+            sequence: chunk['sequence'] as int,
+            payloadHash: hash,
+            gpsSamples: gps,
+            motionSamples: motion,
+            minTimestampMs: chunk['min_timestamp_ms'] as int,
+            maxTimestampMs: chunk['max_timestamp_ms'] as int,
+            createdAt: chunk['created_at'] as int,
+          ).toMap(),
+        );
+      }
+      await txn.delete(
+        'active_trip_chunks',
+        where: _activeChunksWhere,
+        whereArgs: [sessionId, userId],
+      );
+      await txn.delete(
+        'active_trip',
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [sessionId, userId],
+      );
+      return pending;
+    });
+  }
+
+  Future<void> markTripSynced(
+    String sessionId, {
+    required String userId,
+    required String serverResult,
+  }) async {
+    await (await db).transaction((txn) async {
+      await txn.update(
+        'pending_trips',
+        {'status': 'SYNCED', 'server_result': serverResult, 'last_error': null},
+        where: 'session_id = ? AND user_id = ?',
+        whereArgs: [sessionId, userId],
+      );
+      await txn.delete(
+        'pending_chunks',
+        where: _pendingChunksWhere,
+        whereArgs: [sessionId, userId],
+      );
+    });
+  }
+
+  /// Keep at least the newest 100 results; prune older-than-30-day results beyond those.
+  Future<int> pruneSyncedTrips(String userId, {int? nowMs}) async {
+    final cutoff =
+        (nowMs ?? DateTime.now().millisecondsSinceEpoch) -
+        const Duration(days: 30).inMilliseconds;
+    return (await db).transaction((txn) async {
+      final rows = await txn.query(
+        'pending_trips',
+        columns: ['session_id'],
+        where: 'user_id = ? AND status = ?',
+        whereArgs: [userId, 'SYNCED'],
+        orderBy: 'created_at DESC, session_id DESC',
+        offset: 100,
+        limit: -1,
+      );
+      var removed = 0;
+      for (final row in rows) {
+        final id = row['session_id'] as String;
+        final old = await txn.query(
+          'pending_trips',
+          where: 'session_id = ? AND user_id = ? AND created_at < ?',
+          whereArgs: [id, userId, cutoff],
+        );
+        if (old.isEmpty) continue;
+        await txn.delete(
+          'pending_chunks',
+          where: _pendingChunksWhere,
+          whereArgs: [id, userId],
+        );
+        removed += await txn.delete(
+          'pending_trips',
+          where: 'session_id = ? AND user_id = ?',
+          whereArgs: [id, userId],
+        );
+      }
+      return removed;
+    });
+  }
 
   // ── recording_vehicles ───────────────────────────────────────
 
@@ -594,6 +932,9 @@ class AppDatabase {
   }
 
   Future<void> upsertVehicleProfile(RecordingVehicleRow row) async =>
-      (await db).insert('recording_vehicles', row.toMap(),
-          conflictAlgorithm: ConflictAlgorithm.replace);
+      (await db).insert(
+        'recording_vehicles',
+        row.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
 }

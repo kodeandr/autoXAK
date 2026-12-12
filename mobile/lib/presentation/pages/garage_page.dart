@@ -378,8 +378,9 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     );
   }
 
-  void _saveVehicle(BuildContext context, String userId) {
-    final repo = ref.read(vehicleRepositoryProvider);
+  Future<void> _saveVehicle(BuildContext context, String userId) async {
+    final repo = await ref.read(vehicleRepositoryProvider.future);
+    if (!context.mounted) return;
     final fuel = _currentTab == 0 ? _fuelConsumption : double.tryParse(_customFuelController.text) ?? 7.5;
 
     if (!repo.validateFuelConsumption(fuel)) {

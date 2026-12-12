@@ -27,6 +27,7 @@ class ChunkUploadResult {
 
 class OfflineSyncEngine {
   final AppDatabase _db;
+  final String userId;
   final RecordingsApiV2 _apiV2;
   final RecordingsApiV1 _apiV1;
   final Connectivity? _connectivity;
@@ -42,16 +43,17 @@ class OfflineSyncEngine {
 
   OfflineSyncEngine({
     required AppDatabase db,
+    required this.userId,
     required RecordingsApiV2 apiV2,
     required RecordingsApiV1 apiV1,
     Connectivity? connectivity,
     this.onAuthRequired,
     Duration Function(int attempt)? backoff,
-  })  : _db = db,
-        _apiV2 = apiV2,
-        _apiV1 = apiV1,
-        _connectivity = connectivity,
-        backoffSchedule = backoff ?? defaultBackoff;
+  }) : _db = db,
+       _apiV2 = apiV2,
+       _apiV1 = apiV1,
+       _connectivity = connectivity,
+       backoffSchedule = backoff ?? defaultBackoff;
 
   /// Exponential backoff: 2^(attempt-1) seconds, capped at 600 s.
   static Duration defaultBackoff(int attempt) {
@@ -95,7 +97,7 @@ class OfflineSyncEngine {
     if (_isSyncing || _authPaused) return;
     _isSyncing = true;
     try {
-      final trips = await _db.getPendingTrips();
+      final trips = await _db.getPendingTrips(userId);
       for (final trip in trips) {
         if (_authPaused) break;
         await _syncTrip(trip);
@@ -106,7 +108,10 @@ class OfflineSyncEngine {
   }
 
   Future<void> _syncTrip(PendingTripRow trip) async {
-    final chunks = await _db.getPendingChunksForTrip(trip.sessionId);
+    final chunks = await _db.getPendingChunksForTrip(
+      trip.sessionId,
+      userId: userId,
+    );
 
     // CRITICAL: Create the trip on server FIRST (idempotent POST).
     // If offline-started, this ensures the trip exists before chunk upload.
@@ -133,12 +138,7 @@ class OfflineSyncEngine {
     // v1 session for balance credit (works with or without v2 chunks).
     final v1Outcome = await _submitV1Session(trip, chunks);
     if (v1Outcome == SyncOutcome.synced) {
-      // Whole trip synced: mark SYNCED and keep the row for Post-Trip Summary UI.
-      // Only delete chunks (they're no longer needed after submission).
-      await _db.updatePendingTrip(trip.sessionId, {
-        'status': 'SYNCED',
-      });
-      await _db.deletePendingChunksForTrip(trip.sessionId);
+      await _db.pruneSyncedTrips(userId);
     } else {
       await _handleSyncError(trip, v1Outcome);
     }
@@ -150,7 +150,7 @@ class OfflineSyncEngine {
       await _apiV2.createTrip(
         tripId: trip.sessionId,
         startedAtMs: trip.startedAtMs,
-        vehicle: {},  // TODO: fetch from user profile
+        vehicle: {}, // TODO: fetch from user profile
         device: null,
       );
       return SyncOutcome.synced;
@@ -169,7 +169,9 @@ class OfflineSyncEngine {
   // ── v2 chunk upload (idempotent) ──────────────────────────────
 
   Future<SyncOutcome> _syncChunks(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
+    PendingTripRow trip,
+    List<PendingChunkRow> chunks,
+  ) async {
     for (final chunk in chunks) {
       if (chunk.status == 'ACKNOWLEDGED') continue;
 
@@ -187,17 +189,25 @@ class OfflineSyncEngine {
       switch (result.outcome) {
         case SyncOutcome.synced:
           await _db.updatePendingChunkStatus(
-              trip.sessionId, chunk.sequence, 'ACKNOWLEDGED');
+            trip.sessionId,
+            chunk.sequence,
+            'ACKNOWLEDGED',
+            userId: userId,
+          );
           break;
         case SyncOutcome.authRequired:
           return SyncOutcome.authRequired;
         case SyncOutcome.failedPermanent:
           await _db.updatePendingChunkStatus(
-              trip.sessionId, chunk.sequence, 'FAILED_PERMANENT');
+            trip.sessionId,
+            chunk.sequence,
+            'FAILED_PERMANENT',
+            userId: userId,
+          );
           await _db.updatePendingTrip(trip.sessionId, {
             'status': 'FAILED_PERMANENT',
             'last_error': 'chunk ${chunk.sequence}: ${result.detail}',
-          });
+          }, userId: userId);
           return SyncOutcome.failedPermanent;
         case SyncOutcome.retryLater:
           return SyncOutcome.retryLater;
@@ -223,49 +233,67 @@ class OfflineSyncEngine {
           motion: motion,
         );
         if (res['status'] == 'stored') {
-          return ChunkUploadResult(SyncOutcome.synced,
-              detail: 'duplicate=${res['duplicate']}');
+          return ChunkUploadResult(
+            SyncOutcome.synced,
+            detail: 'duplicate=${res['duplicate']}',
+          );
         }
-        return ChunkUploadResult(SyncOutcome.retryLater,
-            detail: 'unexpected status: ${res['status']}');
+        return ChunkUploadResult(
+          SyncOutcome.retryLater,
+          detail: 'unexpected status: ${res['status']}',
+        );
       } on DioException catch (e) {
         final code = e.response?.statusCode;
         if (code == 401) {
-          return ChunkUploadResult(SyncOutcome.authRequired,
-              detail: 'Session expired; re-authenticate');
+          return ChunkUploadResult(
+            SyncOutcome.authRequired,
+            detail: 'Session expired; re-authenticate',
+          );
         }
         if (code == 409) {
           // 409 always means the server already has a different payload for this
           // sequence (server returns 200 + duplicate:true when hashes match).
           // No further inspection is possible from GET /api/v2/trips/{id}
           // (that endpoint returns no chunk list). Treat as permanent mismatch.
-          return ChunkUploadResult(SyncOutcome.failedPermanent,
-              detail: 'chunk $sequence: immutable hash mismatch on server (409)');
+          return ChunkUploadResult(
+            SyncOutcome.failedPermanent,
+            detail: 'chunk $sequence: immutable hash mismatch on server (409)',
+          );
         }
         if (code == 400 || code == 422) {
-          return ChunkUploadResult(SyncOutcome.failedPermanent,
-              detail: 'validation: ${_detailOf(e)}');
+          return ChunkUploadResult(
+            SyncOutcome.failedPermanent,
+            detail: 'validation: ${_detailOf(e)}',
+          );
         }
         if (code == null || code >= 500) {
           if (attempt == maxAttempts) {
-            return ChunkUploadResult(SyncOutcome.retryLater,
-                detail: 'server error after $maxAttempts attempts');
+            return ChunkUploadResult(
+              SyncOutcome.retryLater,
+              detail: 'server error after $maxAttempts attempts',
+            );
           }
           await Future.delayed(backoffSchedule(attempt));
           continue;
         }
-        return ChunkUploadResult(SyncOutcome.failedPermanent,
-            detail: 'HTTP $code: ${_detailOf(e)}');
+        return ChunkUploadResult(
+          SyncOutcome.failedPermanent,
+          detail: 'HTTP $code: ${_detailOf(e)}',
+        );
       }
     }
-    return const ChunkUploadResult(SyncOutcome.retryLater,
-        detail: 'exhausted attempts');
+    return const ChunkUploadResult(
+      SyncOutcome.retryLater,
+      detail: 'exhausted attempts',
+    );
   }
 
   // ── v2 trip completion ────────────────────────────────────────
 
   Future<SyncOutcome> _completeTrip(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
+    PendingTripRow trip,
+    List<PendingChunkRow> chunks,
+  ) async {
     try {
       await _apiV2.completeTrip(
         tripId: trip.sessionId,
@@ -282,7 +310,9 @@ class OfflineSyncEngine {
   // ── v1 session (balance credit) ────────────────────────────────
 
   Future<SyncOutcome> _submitV1Session(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
+    PendingTripRow trip,
+    List<PendingChunkRow> chunks,
+  ) async {
     try {
       final telemetry = <Map<String, dynamic>>[];
       // Prefer stored v1 stream; otherwise rebuild from chunk data.
@@ -299,7 +329,8 @@ class OfflineSyncEngine {
           motion.addAll(_decodeMotion(c.motionSamples));
         }
         telemetry.addAll(
-            ChunkStreamBuilder.buildLegacyStream(gps, motion, trip.startedAtMs));
+          ChunkStreamBuilder.buildLegacyStream(gps, motion, trip.startedAtMs),
+        );
       }
 
       final result = await _apiV1.submitSession(
@@ -314,10 +345,11 @@ class OfflineSyncEngine {
             : null,
       );
 
-      await _db.updatePendingTrip(trip.sessionId, {
-        'server_result': jsonEncode(result),
-        'status': 'SYNCED',
-      });
+      await _db.markTripSynced(
+        trip.sessionId,
+        userId: userId,
+        serverResult: jsonEncode(result),
+      );
       return SyncOutcome.synced;
     } on DioException catch (e) {
       return _outcomeFromDio(e);
@@ -335,7 +367,9 @@ class OfflineSyncEngine {
   }
 
   Future<void> _handleSyncError(
-      PendingTripRow trip, SyncOutcome outcome) async {
+    PendingTripRow trip,
+    SyncOutcome outcome,
+  ) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final attempts = trip.uploadAttempts + 1;
 
@@ -348,21 +382,21 @@ class OfflineSyncEngine {
           'last_error': 'Session expired; re-authenticate',
           'upload_attempts': attempts,
           'last_attempt_at': now,
-        });
+        }, userId: userId);
         break;
       case SyncOutcome.failedPermanent:
         await _db.updatePendingTrip(trip.sessionId, {
           'status': 'FAILED_PERMANENT',
           'upload_attempts': attempts,
           'last_attempt_at': now,
-        });
+        }, userId: userId);
         break;
       case SyncOutcome.retryLater:
         await _db.updatePendingTrip(trip.sessionId, {
           'status': 'PENDING',
           'upload_attempts': attempts,
           'last_attempt_at': now,
-        });
+        }, userId: userId);
         _retryTimer?.cancel();
         _retryTimer = Timer(backoffSchedule(attempts), () => sync());
         break;
@@ -402,7 +436,10 @@ class ChunkStreamBuilder {
   /// Build the v1 `telemetry_stream` from GPS + motion points.
   /// Format: [{t, ax, ay, az, gx, gy, gz, speed, lat, lon}, ...]
   static List<Map<String, dynamic>> buildLegacyStream(
-      List<GpsPoint> gps, List<MotionPoint> motion, int tripStartedAtMs) {
+    List<GpsPoint> gps,
+    List<MotionPoint> motion,
+    int tripStartedAtMs,
+  ) {
     final events = <(int, Map<String, dynamic>)>[];
 
     for (final p in gps) {
@@ -413,7 +450,7 @@ class ChunkStreamBuilder {
           'speed': p.speedMps,
           'lat': p.latitude,
           'lon': p.longitude,
-        }
+        },
       ));
     }
     for (final p in motion) {
@@ -427,7 +464,7 @@ class ChunkStreamBuilder {
           'gx': p.gx,
           'gy': p.gy,
           'gz': p.gz,
-        }
+        },
       ));
     }
 

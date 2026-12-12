@@ -1,10 +1,14 @@
 import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../domain/models/dashboard_data.dart';
 import '../data/datasources/local/app_database.dart';
 import '../data/datasources/remote/profile_api.dart';
 import '../data/datasources/remote/dio_client.dart';
 import '../providers/auth_provider.dart';
+import 'database_provider.dart';
+export 'database_provider.dart';
 
 /// Dashboard repository — progress data, vehicle info
 class DashboardRepository {
@@ -12,7 +16,7 @@ class DashboardRepository {
   final ProfileApi? _profileApi;
 
   DashboardRepository(this._db, {ProfileApi? profileApi})
-      : _profileApi = profileApi;
+    : _profileApi = profileApi;
 
   /// Fetch current vehicle from local DB
   Future<VehicleInfo?> getCurrentVehicle(String userId) async {
@@ -39,7 +43,8 @@ class DashboardRepository {
         final response = await _profileApi.getProgress(userId, days: 7);
 
         return ProgressData(
-          savingsRubles: (response['total_savings_rub'] as num?)?.toDouble() ?? 0.0,
+          savingsRubles:
+              (response['total_savings_rub'] as num?)?.toDouble() ?? 0.0,
           tripCount: response['total_trips'] as int? ?? 0,
           ghostStatus: response['ghost_status'] as String? ?? 'новичок',
         );
@@ -63,7 +68,8 @@ class DashboardRepository {
         if (serverResult != null) {
           try {
             final decoded = jsonDecode(serverResult) as Map<String, dynamic>;
-            totalSavings += (decoded['total_savings_rub'] as num?)?.toDouble() ?? 0.0;
+            totalSavings +=
+                (decoded['total_savings_rub'] as num?)?.toDouble() ?? 0.0;
           } catch (_) {}
         }
       }
@@ -83,14 +89,9 @@ class DashboardRepository {
   }
 }
 
-/// Shared app database instance (lazily opened)
-final appDatabaseProvider = FutureProvider<AppDatabase>((ref) async {
-  final db = await AppDatabase.open();
-  ref.onDispose(db.close);
-  return db;
-});
-
-final dashboardRepositoryProvider = FutureProvider<DashboardRepository>((ref) async {
+final dashboardRepositoryProvider = FutureProvider<DashboardRepository>((
+  ref,
+) async {
   final db = await ref.watch(appDatabaseProvider.future);
   final authState = ref.watch(authProvider);
   final token = authState.maybeWhen(
@@ -103,15 +104,19 @@ final dashboardRepositoryProvider = FutureProvider<DashboardRepository>((ref) as
 });
 
 /// Dashboard state provider
-final dashboardProvider =
-    FutureProvider.family<ProgressData, String>((ref, userId) async {
+final dashboardProvider = FutureProvider.family<ProgressData, String>((
+  ref,
+  userId,
+) async {
   final repo = await ref.watch(dashboardRepositoryProvider.future);
   return repo.getProgressData(userId);
 });
 
 /// Current vehicle provider
-final currentVehicleProvider =
-    FutureProvider.family<VehicleInfo?, String>((ref, userId) async {
+final currentVehicleProvider = FutureProvider.family<VehicleInfo?, String>((
+  ref,
+  userId,
+) async {
   final repo = await ref.watch(dashboardRepositoryProvider.future);
   return repo.getCurrentVehicle(userId);
 });

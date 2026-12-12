@@ -9,5 +9,5 @@ class AppEnvironment {
     return 'http://localhost:8000';
   }
 
-  static bool get enableDemoSimulator => flavor == 'dev';
+  static const bool enableDemoSimulator = flavor == 'dev';
 }

@@ -1,116 +1,222 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Design tokens for autoXAK — FinTech Dark Cockpit color palette
+/// Shared tokens from static/index.html and static/app.css.
 class AppTheme {
-  // Root & Surface Colors (from app.css:root + login.html)
-  static const Color colorBgRoot = Color(0xFF121417);           // Root bg
-  static const Color colorBgCard = Color(0xFF1C1E22);           // Card bg
-  static const Color colorBgElevated = Color(0xFF0B0F17);       // Elevated bg
-  static const Color colorBgModal = Color(0xFF22252A);          // Modal bg
-  static const Color colorBgCell = Color(0xFF2A2D34);           // Cell bg
-  static const Color colorBgOLED = Color(0xFF000000);           // OLED safe true black
+  static const Color colorBgRoot = Color(0xFF121417);
+  static const Color colorBgCard = Color(0xFF1C1E22);
+  static const Color colorBgModal = Color(0xFF22252A);
+  static const Color colorBgCell = Color(0xFF2A2D34);
+  static const Color colorBgElevated = colorBgModal;
+  static const Color colorBgOLED = Color(0xFF000000);
 
-  // Border Colors
-  static const Color colorBorderSubtle = Color.fromARGB(20, 255, 255, 255);     // 8% opacity
-  static const Color colorBorderCard = Color.fromARGB(18, 255, 255, 255);       // 7% opacity
+  static const Color colorBorderSubtle = Color.fromRGBO(255, 255, 255, 0.08);
+  static const Color colorBorderCard = Color.fromRGBO(255, 255, 255, 0.07);
+  static const Color colorBorderInput = Color(0xFF363A3F);
 
-  // Text Colors
-  static const Color colorTextPrimary = Color(0xFFFFFFFF);      // #FFFFFF
-  static const Color colorTextSecondary = Color(0xFF8C919B);    // #8C919B
+  static const Color colorTextPrimary = Color(0xFFFFFFFF);
+  static const Color colorTextSecondary = Color(0xFF8C919B);
 
-  // Functional Accent Colors
-  static const Color colorAccentLime = Color(0xFFD2FA58);       // Primary CTA
-  static const Color colorAccentGreen = Color(0xFF4ADE80);      // Positive
-  static const Color colorAccentYellow = Color(0xFFFACC15);     // Warning
-  static const Color colorAccentBlue = Color(0xFF38BDF8);       // Info
-  static const Color colorAccentRed = Color(0xFFF87171);        // Negative
+  // #D2FA58 is the web primary, not a substitute Material lime.
+  static const Color colorAccentLime = Color(0xFFD2FA58);
+  static const Color colorAccentLimeDim = Color.fromRGBO(210, 250, 88, 0.15);
+  static const Color colorAccentGreen = Color(0xFF4ADE80);
+  static const Color colorAccentYellow = Color(0xFFFACC15);
+  static const Color colorAccentBlue = Color(0xFF38BDF8);
+  static const Color colorAccentRed = Color(0xFFF87171);
 
-  // Typography
-  static const String fontFamilySans = 'SF Pro Display';
-  static const double radiusMD = 16.0;
-  static const double radiusLG = 22.0;
-  static const double radiusXL = 26.0;
+  static const double radiusMD = 16;
+  static const double radiusLG = 22;
+  static const double radiusXL = 26;
+  static const double pageMargin = 16;
 
-  /// Build a Material theme with FinTech styling
+  // Leave the primary family unset so ThemeData selects the native system face
+  // (SF on Apple platforms, Roboto on Android). No unbundled font is required.
+  static const List<String> fontFamilyFallback = <String>[
+    'SF Pro Text',
+    'SF Pro Display',
+    'Inter',
+    'Roboto',
+    'Arial',
+    'sans-serif',
+  ];
+
+  static const TextStyle tripTimerStyle = TextStyle(
+    fontSize: 38,
+    height: 1.2,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.5,
+    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+    color: colorTextPrimary,
+  );
+
+  static const TextStyle tripSavingsStyle = TextStyle(
+    fontSize: 64,
+    height: 1,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -1.5,
+    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+    color: colorTextPrimary,
+  );
+
+  static const TextStyle tripMetricStyle = TextStyle(
+    fontSize: 24,
+    height: 1.2,
+    fontWeight: FontWeight.w700,
+    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+    color: colorTextPrimary,
+  );
+
   static ThemeData buildTheme() {
+    final primaryButtonStyle = ElevatedButton.styleFrom(
+      backgroundColor: colorAccentLime,
+      foregroundColor: colorBgRoot,
+      disabledBackgroundColor: colorAccentLime.withValues(alpha: 0.5),
+      disabledForegroundColor: colorBgRoot.withValues(alpha: 0.5),
+      minimumSize: const Size.fromHeight(52),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      elevation: 0,
+      shadowColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radiusMD),
+      ),
+      textStyle: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamilyFallback: fontFamilyFallback,
       scaffoldBackgroundColor: colorBgRoot,
+      canvasColor: colorBgRoot,
+      cardColor: colorBgCard,
+      dividerColor: colorBorderSubtle,
       primaryColor: colorAccentLime,
-      colorScheme: ColorScheme.dark(
+      applyElevationOverlayColor: false,
+      colorScheme: const ColorScheme.dark(
         primary: colorAccentLime,
-        surface: colorBgCard,
-        surfaceDim: colorBgElevated,
-        error: colorAccentRed,
         onPrimary: colorBgRoot,
+        primaryContainer: colorAccentLimeDim,
+        onPrimaryContainer: colorAccentLime,
+        secondary: colorAccentLime,
+        onSecondary: colorBgRoot,
+        secondaryContainer: colorBgCell,
+        onSecondaryContainer: colorTextPrimary,
+        surface: colorBgCard,
         onSurface: colorTextPrimary,
+        onSurfaceVariant: colorTextSecondary,
+        surfaceDim: colorBgRoot,
+        surfaceBright: colorBgModal,
+        surfaceContainerLowest: colorBgRoot,
+        surfaceContainerLow: colorBgCard,
+        surfaceContainer: colorBgCard,
+        surfaceContainerHigh: colorBgModal,
+        surfaceContainerHighest: colorBgCell,
+        surfaceTint: Colors.transparent,
+        outline: colorBorderSubtle,
+        outlineVariant: colorBorderCard,
+        error: colorAccentRed,
+        onError: colorBgRoot,
       ),
-      textTheme: TextTheme(
-        headlineLarge: const TextStyle(
+      textTheme: const TextTheme(
+        displayLarge: tripSavingsStyle,
+        displayMedium: TextStyle(
           fontSize: 46,
+          height: 1.1,
           fontWeight: FontWeight.w700,
+          letterSpacing: -1,
           color: colorTextPrimary,
-          letterSpacing: -0.3,
         ),
-        headlineMedium: const TextStyle(
+        displaySmall: tripTimerStyle,
+        headlineLarge: TextStyle(
           fontSize: 28,
           fontWeight: FontWeight.w700,
           color: colorTextPrimary,
         ),
-        headlineSmall: const TextStyle(
+        headlineMedium: tripMetricStyle,
+        headlineSmall: TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          color: colorTextPrimary,
+        ),
+        titleLarge: TextStyle(
           fontSize: 20,
           fontWeight: FontWeight.w700,
           color: colorTextPrimary,
         ),
-        titleLarge: const TextStyle(
+        titleMedium: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w500,
           color: colorTextPrimary,
         ),
-        bodyLarge: const TextStyle(
+        titleSmall: TextStyle(
           fontSize: 15.5,
           fontWeight: FontWeight.w600,
           color: colorTextPrimary,
-          fontFeatures: [FontFeature.tabularFigures()],
         ),
-        bodyMedium: const TextStyle(
-          fontSize: 14,
+        bodyLarge: TextStyle(fontSize: 15, color: colorTextPrimary),
+        bodyMedium: TextStyle(fontSize: 14, color: colorTextPrimary),
+        bodySmall: TextStyle(
+          fontSize: 13,
+          height: 1.5,
+          color: colorTextSecondary,
+        ),
+        labelLarge: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
           color: colorTextPrimary,
         ),
-        bodySmall: const TextStyle(
-          fontSize: 13,
-          color: colorTextSecondary,
-        ),
-        labelSmall: const TextStyle(
+        labelMedium: TextStyle(
           fontSize: 12.5,
-          color: colorTextSecondary,
+          height: 1.25,
+          color: colorTextPrimary,
+        ),
+        labelSmall: TextStyle(fontSize: 12, color: colorTextSecondary),
+      ),
+      cardTheme: CardThemeData(
+        color: colorBgCard,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusLG),
+          side: const BorderSide(color: colorBorderCard),
         ),
       ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: colorAccentLime,
-          foregroundColor: colorBgRoot,
-          minimumSize: const Size.fromHeight(52),
+      elevatedButtonTheme: ElevatedButtonThemeData(style: primaryButtonStyle),
+      filledButtonTheme: FilledButtonThemeData(style: primaryButtonStyle),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: colorBgCell,
+          foregroundColor: colorTextPrimary,
+          disabledBackgroundColor: colorBgCell.withValues(alpha: 0.5),
+          disabledForegroundColor: colorTextPrimary.withValues(alpha: 0.5),
+          minimumSize: const Size.fromHeight(48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          side: const BorderSide(color: colorBorderSubtle),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radiusMD),
+            borderRadius: BorderRadius.circular(14),
           ),
-          textStyle: const TextStyle(
-            fontSize: 15.5,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: colorAccentLime,
+          minimumSize: const Size(44, 44),
+          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: colorBgCard,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        fillColor: colorBgModal,
+        contentPadding: const EdgeInsets.all(14),
         border: OutlineInputBorder(
-          borderSide: const BorderSide(color: colorBorderCard),
+          borderSide: const BorderSide(color: colorBorderInput),
           borderRadius: BorderRadius.circular(14),
         ),
         enabledBorder: OutlineInputBorder(
-          borderSide: const BorderSide(color: colorBorderCard),
+          borderSide: const BorderSide(color: colorBorderInput),
           borderRadius: BorderRadius.circular(14),
         ),
         focusedBorder: OutlineInputBorder(
@@ -123,7 +229,9 @@ class AppTheme {
       appBarTheme: const AppBarTheme(
         backgroundColor: colorBgRoot,
         foregroundColor: colorTextPrimary,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
       ),
     );
   }

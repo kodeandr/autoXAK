@@ -1,4 +1,7 @@
+import 'recording_provider.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../data/datasources/local/secure_storage.dart';
 import '../data/datasources/remote/auth_api.dart';
 import '../data/datasources/remote/dio_client.dart';
@@ -40,6 +43,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
 
   /// Continue as guest
   Future<void> continueAsGuest() async {
+    await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
       final session = await _authRepository.continueAsGuest();
@@ -54,12 +58,10 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
     required String login,
     required String password,
   }) async {
+    final currentSession = state.asData?.value;
+    await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
-      final currentSession = state.maybeWhen(
-        data: (session) => session,
-        orElse: () => null,
-      );
       final session = await _authRepository.register(
         login: login,
         password: password,
@@ -72,16 +74,11 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   /// Login with credentials
-  Future<void> login({
-    required String login,
-    required String password,
-  }) async {
+  Future<void> login({required String login, required String password}) async {
+    final currentSession = state.asData?.value;
+    await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
-      final currentSession = state.maybeWhen(
-        data: (session) => session,
-        orElse: () => null,
-      );
       final session = await _authRepository.login(
         login: login,
         password: password,
@@ -95,6 +92,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
 
   /// Logout
   Future<void> logout() async {
+    await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     await _authRepository.logout();
     state = const AsyncValue.data(null);
   }

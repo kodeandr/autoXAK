@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+
 import '../pages/auth_page.dart';
 import '../pages/dashboard_page.dart';
 import '../pages/permissions_page.dart';
@@ -11,14 +12,8 @@ import '../pages/history_page.dart';
 GoRouter createAppRouter() {
   return GoRouter(
     routes: [
-      GoRoute(
-        path: '/',
-        builder: (context, state) => const DashboardPage(),
-      ),
-      GoRoute(
-        path: '/auth',
-        builder: (context, state) => const AuthPage(),
-      ),
+      GoRoute(path: '/', builder: (context, state) => const DashboardPage()),
+      GoRoute(path: '/auth', builder: (context, state) => const AuthPage()),
       GoRoute(
         path: '/permissions',
         builder: (context, state) => const PermissionsSheet(),
@@ -29,12 +24,10 @@ GoRouter createAppRouter() {
       ),
       GoRoute(
         path: '/trip_summary',
-        builder: (context, state) => const TripSummaryPage(),
+        builder: (context, state) =>
+            TripSummaryPage(sessionId: state.extra as String?),
       ),
-      GoRoute(
-        path: '/garage',
-        builder: (context, state) => const GaragePage(),
-      ),
+      GoRoute(path: '/garage', builder: (context, state) => const GaragePage()),
       GoRoute(
         path: '/history',
         builder: (context, state) => const HistoryPage(),
