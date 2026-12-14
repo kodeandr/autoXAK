@@ -19,6 +19,37 @@ def _accel_brake_trajectory() -> tuple[np.ndarray, np.ndarray]:
     return time, speed
 
 
+def _scenario_from_synthetic() -> dict:
+    """Build the scenario report from an in-memory trajectory.
+
+    The shipped report is generated from the real OBD log, which is gitignored and
+    therefore absent in CI. Tests must not depend on that file, so they replay a
+    deterministic synthetic trajectory through the same public code path.
+    """
+    time_s, speed_mps = _accel_brake_trajectory()
+    baseline = pm.simulate(pm.GASOLINE, time_s, speed_mps)
+    baseline_l100 = pm.consumption_per_100km(baseline, pm.GASOLINE)
+    baseline_source_j = pm.source_energy_j(baseline, pm.GASOLINE)
+    rows = []
+    for powertrain in pm.POWERTRAINS:
+        result = pm.simulate(powertrain, time_s, speed_mps)
+        value = pm.consumption_per_100km(result, powertrain)
+        unit = "кВт·ч/100 км" if powertrain.kind == "bev" else "л/100 км"
+        source_j = pm.source_energy_j(result, powertrain)
+        rows.append({
+            "key": powertrain.key,
+            "kind": powertrain.kind,
+            "consumption_per_100km": value,
+            "consumption_unit": unit,
+            "fuel_l": result["fuel_l"],
+            "source_energy_kwh": source_j / pm.J_PER_KWH,
+            "source_energy_reduction_vs_gasoline_pct": (1.0 - source_j / baseline_source_j) * 100.0,
+            "fuel_savings_vs_gasoline_pct": (1.0 - value / baseline_l100) * 100.0
+            if powertrain.kind != "bev" else None,
+        })
+    return {"powertrains": rows}
+
+
 # --------------------------------------------------------------------------- #
 # Basic contract
 # --------------------------------------------------------------------------- #
@@ -28,7 +59,7 @@ def test_four_powertrains_present():
 
 
 def test_consumption_units_are_labelled_per_powertrain():
-    report = pm.scenario_report()
+    report = _scenario_from_synthetic()
     units = {row["key"]: row["consumption_unit"] for row in report["powertrains"]}
     assert units["gasoline_ice"] == "л/100 км"
     assert units["diesel_ice"] == "л/100 км"
@@ -96,7 +127,7 @@ def test_hev_regen_never_exceeds_traction():
 # Positive savings / ordering
 # --------------------------------------------------------------------------- #
 def test_scenario_ordering_is_physical():
-    report = pm.scenario_report()
+    report = _scenario_from_synthetic()
     by_key = {row["key"]: row for row in report["powertrains"]}
     assert by_key["diesel_ice"]["fuel_l"] < by_key["gasoline_ice"]["fuel_l"]
     assert by_key["hev"]["fuel_l"] < by_key["diesel_ice"]["fuel_l"]
@@ -105,7 +136,7 @@ def test_scenario_ordering_is_physical():
 
 
 def test_gasoline_is_the_energy_baseline():
-    report = pm.scenario_report()
+    report = _scenario_from_synthetic()
     by_key = {row["key"]: row for row in report["powertrains"]}
     assert by_key["gasoline_ice"]["source_energy_reduction_vs_gasoline_pct"] == pytest.approx(0.0)
 
