@@ -10,6 +10,7 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
 sqlalchemy==2.0.28
 asyncpg==0.29.0
+aiosqlite==0.22.1
 alembic==1.13.1
 psycopg2-binary==2.9.9
 catboost==1.2.10

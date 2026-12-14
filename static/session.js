@@ -2,10 +2,13 @@
 // First-touch attribution: ?ref= is read before any redirect or guest creation and never overwritten.
 (() => {
     try {
-        const ref = new URLSearchParams(window.location.search).get('ref');
+        const params = new URLSearchParams(window.location.search);
+        const ref = (params.get('ref') || '').trim();
         if (ref && /^[A-Za-z0-9_\-]{1,64}$/.test(ref) && !localStorage.getItem('autoxak_initial_ref')) {
             localStorage.setItem('autoxak_initial_ref', ref);
         }
+        // Internal browsers stay excluded after redirects, reloads and account upgrades.
+        if (params.get('internal_test') === '1') localStorage.setItem('autoxak_internal_test', '1');
         if (!localStorage.getItem('autoxak_browser_session_id')) {
             localStorage.setItem('autoxak_browser_session_id', 'b_' + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 24) : Math.random().toString(36).slice(2, 14)));
         }
@@ -57,6 +60,8 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
         localStorage.setItem(key('user_id'), data.user_id);
         localStorage.setItem(key('is_guest'), String(data.is_guest !== false));
         localStorage.setItem(key('user_name'), data.name || 'Гость');
+        // Associate the anonymous landing visit with the authenticated identity.
+        trackPageVisit();
         return {token: data.token, userId: data.user_id, isGuest: data.is_guest !== false, name: data.name || 'Гость'};
     }
 
@@ -87,7 +92,8 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
             throw new Error('Для восстановления сессии необходимо войти заново');
         }
         if (!options.newGuest) {window.location.replace('/login');throw new Error('Выберите способ входа');}
-        const {response, data} = await fetchJSON('/api/v1/auth/guest', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(initialRef() ? {ref: initialRef()} : {})});
+        const {response, data} = await fetchJSON('/api/v1/auth/guest', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ref: initialRef() || null, browser_session_id: browserSessionId() || null, internal_test: isInternalTest()})});
         if (!response.ok) throw new Error(`Не удалось создать сессию: HTTP ${response.status}`);
         return storeSession(data);
     }
@@ -139,10 +145,12 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
 
     const initialRef = () => { try { return localStorage.getItem('autoxak_initial_ref') || ''; } catch (_) { return ''; } };
     const browserSessionId = () => { try { return localStorage.getItem('autoxak_browser_session_id') || ''; } catch (_) { return ''; } };
+    const isInternalTest = () => { try { return localStorage.getItem('autoxak_internal_test') === '1'; } catch (_) { return false; } };
     // Fire-and-forget: experiment telemetry must never break the product flow.
     function trackEvent(eventType, extra = {}) {
         try {
-            const body = {event_type: eventType, browser_session_id: browserSessionId() || null, initial_ref: initialRef() || null, ...extra};
+            const body = {...extra, event_type: eventType, browser_session_id: browserSessionId() || null,
+                initial_ref: initialRef() || null, internal_test: isInternalTest()};
             return fetch('/api/v1/experiment/event', {method: 'POST', keepalive: true,
                 headers: {'Content-Type': 'application/json', ...getAuthHeaders()}, body: JSON.stringify(body)}).catch(() => {});
         } catch (_) { return Promise.resolve(); }
@@ -153,13 +161,17 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
             return response.ok ? data : null;
         } catch (_) { return null; }
     }
-    // page_visit: once per browser, before a vehicle is chosen (denominator Nпер).
-    try {
-        if (!localStorage.getItem('autoxak_page_visit_sent')) {
-            localStorage.setItem('autoxak_page_visit_sent', '1');
-            trackEvent('page_visit');
-        }
-    } catch (_) {}
+    // Retry failed visits and re-associate after login; exports deduplicate by browser ID.
+    function trackPageVisit() {
+        try {
+            const marker = (getUserId() || 'anonymous') + (isInternalTest() ? ':internal' : '');
+            if (localStorage.getItem('autoxak_page_visit_sent') === marker) return;
+            trackEvent('page_visit').then(response => {
+                if (response?.ok) localStorage.setItem('autoxak_page_visit_sent', marker);
+            }).catch(() => {});
+        } catch (_) {}
+    }
+    trackPageVisit();
 
     function clearSession() {
         for (const name of ['jwt_token', 'user_id', 'is_guest', 'user_name', 'trip_details_map', 'offline_trips', 'local_history', 'profile', 'car_id', 'car_name', 'selected_car_id', 'selected_car_name', 'pending_profile', 'fuel_price', 'fuel_pass', 'dashboard_cache', 'unclaimed_summary', 'progress_cache']) localStorage.removeItem(key(name));

@@ -25,7 +25,8 @@ _CONTACT_RE = re.compile(r"^(@[A-Za-z0-9_]{5,32}|[^@\s]{1,64}@[^@\s]{1,128}\.[^@
 class EventPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_type: str = Field(max_length=32)
-    browser_session_id: Optional[str] = Field(default=None, max_length=64)
+    browser_session_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+    internal_test: bool = False
     initial_ref: Optional[str] = Field(default=None, max_length=128)
     trip_id: Optional[str] = Field(default=None, max_length=64)
     payload: Optional[dict[str, Any]] = None
@@ -45,7 +46,7 @@ async def _optional_user(credentials: Optional[HTTPAuthorizationCredentials], db
     if not isinstance(claims, dict) or claims.get("purpose", "access") != "access":
         return None
     sub = claims.get("sub")
-    user = await db.get(User, sub) if isinstance(sub, str) and sub else None
+    user = await db.scalar(select(User).where(User.id == sub).with_for_update()) if isinstance(sub, str) and sub else None
     return None if user is None or user.merged_into else user
 
 
@@ -61,7 +62,8 @@ async def post_event(payload: EventPayload, db: AsyncSession = Depends(get_db),
         raise HTTPException(422, "payload слишком большой")
     event = await record_event(db, event_type=payload.event_type, user=user,
                                browser_session_id=payload.browser_session_id,
-                               initial_ref=payload.initial_ref, trip_id=payload.trip_id, payload=payload.payload)
+                               initial_ref=payload.initial_ref, trip_id=payload.trip_id, payload=payload.payload,
+                               internal_test=payload.internal_test)
     await db.commit()
     return {"status": "ok", "id": event.id, "channel_type": event.channel_type}
 
@@ -84,6 +86,11 @@ async def pro_preorder(payload: PreorderPayload, user: User = Depends(require_us
     contact = payload.contact.strip()
     if not _CONTACT_RE.match(contact):
         raise HTTPException(422, "Укажите Telegram (@username) или email")
+    # Serialize duplicate submissions and guest merges on the same owner row.
+    user = await db.scalar(select(User).where(User.id == user.id).with_for_update()
+                           .execution_options(populate_existing=True))
+    if user is None or user.merged_into:
+        raise HTTPException(401, "A valid bearer token is required")
     existing = await db.scalar(select(ProPreorder).where(ProPreorder.user_id == user.id))
     if existing:
         return {"status": "ok", "duplicate": True, "id": existing.id}

@@ -15,6 +15,7 @@
 #toggle-password { position:absolute; right:6px; top:4px; width:44px; border:0; background:none; color:#8C919B; }
 #auth-submit { margin-top:20px; }
 #auth-switch { color:#8C919B; margin-top:auto; padding-top:40px; }
+.privacy-notice { color:#8C919B; font-size:12px; line-height:1.5; margin-top:12px; }
 .auth-error { color:#D2FA58; background:#222528; border-radius:12px; padding:14px; font-size:13px; line-height:1.5; margin-top:16px; }
 
 #auth-submit[aria-busy="true"]::before { content:""; display:inline-block; width:16px; height:16px; margin-right:8px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; vertical-align:middle; animation:auth-spin .8s linear infinite; }

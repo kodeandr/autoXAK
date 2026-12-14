@@ -42,7 +42,7 @@ async def get_db():
 
 
 async def initialize_schema():
-    """Add supported nullable columns to existing installations; never hide DDL errors."""
+    """Apply idempotent additive migrations before creating dependent indexes."""
     from sqlalchemy import inspect, text
     from sqlalchemy.schema import CreateColumn
 
@@ -51,6 +51,7 @@ async def initialize_schema():
         "base_city_fuel_rate_l100km", "fuel_rate_source",
         "board_computer_consumption_l100km", "request_hash", "calculation_result", "client_session_id",
         "car_name", "custom_profile", "login", "merged_into",
+        "initial_ref", "channel_type", "is_internal_test", "referral_code",
     }
     ALLOWED_INDEXES = {"ix_trips_user_client_session", "ix_users_login", "ix_trips_user_car", "ix_cpa_leads_user_partner", "ix_login_attempts_blocked_until"}
 

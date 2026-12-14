@@ -1,12 +1,13 @@
 """Трекинг эксперимента КТ-3/КТ-4: атрибуция первого касания, корректные поездки, окно «Про»."""
 
+import hashlib
 import re
 import secrets
 import string
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.db_models import ExperimentEvent, ProPreorder, Trip, User
@@ -69,12 +70,12 @@ def apply_ref(user: User, ref: Optional[str]) -> None:
 
 
 def transfer_attribution(guest: User, target: User) -> None:
-    """Перенос атрибуции при слиянии гостя; метка гостя старше, поэтому имеет приоритет."""
+    """Preserve the target's first touch, inheriting the guest's only when absent."""
     if guest.initial_ref and not target.initial_ref:
         target.initial_ref = guest.initial_ref
         target.channel_type = guest.channel_type or classify_channel(guest.initial_ref)
     elif not target.channel_type:
-        target.channel_type = guest.channel_type or "none"
+        target.channel_type = classify_channel(target.initial_ref or guest.initial_ref)
     # Флаг всегда нормализуется до bool: один раз TRUE — остаётся TRUE.
     target.is_internal_test = bool(target.is_internal_test or guest.is_internal_test)
 
@@ -118,10 +119,49 @@ async def pro_offer_status(db: AsyncSession, user_id: str) -> dict:
     }
 
 
+async def lock_browser_attribution(db: AsyncSession, browser_session_id: str) -> None:
+    if db.bind.dialect.name == "postgresql":
+        lock = int.from_bytes(hashlib.sha256(("experiment-browser:" + browser_session_id).encode()).digest()[:8],
+                              "big", signed=True)
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock})
+
+
 async def record_event(db: AsyncSession, *, event_type: str, user: Optional[User], browser_session_id: Optional[str],
-                       initial_ref: Optional[str], trip_id: Optional[str], payload: Optional[dict]) -> ExperimentEvent:
+                       initial_ref: Optional[str], trip_id: Optional[str], payload: Optional[dict],
+                       internal_test: bool = False) -> ExperimentEvent:
+    authenticated_user = user is not None
+    if user is not None:
+        apply_ref(user, initial_ref)
+        if internal_test:
+            user.is_internal_test = True
+    if event_type == "page_visit" and browser_session_id:
+        # Serialize landing/guest requests so a late anonymous visit cannot escape association.
+        await lock_browser_attribution(db, browser_session_id)
+        if user is None:
+            # The browser ID is random, not an account credential; this only links telemetry.
+            user = await db.scalar(
+                select(User).join(ExperimentEvent, ExperimentEvent.user_id == User.id).where(
+                    ExperimentEvent.browser_session_id == browser_session_id,
+                    ExperimentEvent.event_type == "page_visit", User.merged_into.is_(None),
+                ).order_by(ExperimentEvent.created_at.desc(), ExperimentEvent.id.desc()).limit(1)
+            )
+        if user is not None:
+            markers = await db.scalars(select(ExperimentEvent.payload_json).where(
+                ExperimentEvent.browser_session_id == browser_session_id,
+                ExperimentEvent.event_type == "page_visit",
+            ))
+            if authenticated_user and (internal_test or any(
+                    isinstance(marker, dict) and marker.get("internal_test") is True for marker in markers)):
+                user.is_internal_test = True
+            await db.execute(update(ExperimentEvent).where(
+                ExperimentEvent.browser_session_id == browser_session_id,
+                ExperimentEvent.event_type == "page_visit", ExperimentEvent.user_id.is_(None),
+            ).values(user_id=user.id))
     ref = user.initial_ref if user and user.initial_ref else sanitize_ref(initial_ref)
     channel = user.channel_type if user and user.channel_type else classify_channel(ref)
+    if internal_test or (user and user.is_internal_test):
+        # Anonymous internal landings must also be excludable before a guest is created.
+        payload = {**(payload or {}), "internal_test": True}
     event = ExperimentEvent(
         user_id=user.id if user else None, browser_session_id=browser_session_id, event_type=event_type,
         initial_ref=ref, channel_type=channel, trip_id=trip_id, payload_json=payload,

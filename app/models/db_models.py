@@ -8,7 +8,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
-    Index, JSON
+    Index, JSON, false
 )
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -101,11 +101,11 @@ class User(Base):
     login = Column(String(15), nullable=True)
     merged_into = Column(String(64), nullable=True)
 
-    # Эксперимент КТ-3/КТ-4: атрибуция первого касания и исключение внутренних аккаунтов.
-    initial_ref = Column(String(128), nullable=True)
-    channel_type = Column(String(16), nullable=True)
-    referral_code = Column(String(16), nullable=True)
-    is_internal_test = Column(Boolean, default=False, nullable=False, server_default="false")
+    # First-touch attribution and exclusion of internal experiment accounts.
+    initial_ref = Column(String(64), nullable=True)
+    channel_type = Column(String(32), nullable=False, default="none", server_default="none")
+    referral_code = Column(String(64), nullable=True)
+    is_internal_test = Column(Boolean, default=False, nullable=False, server_default=false())
 
     __table_args__ = (
         Index("ix_users_login", "login", unique=True),

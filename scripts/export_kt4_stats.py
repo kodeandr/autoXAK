@@ -19,10 +19,10 @@ import asyncio
 import csv
 import io
 import os
-import sys
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 WINDOW = timedelta(days=7)
@@ -46,16 +46,27 @@ def _aware(value):
 async def collect(url, cutoff, exclude_internal):
     engine = create_async_engine(url)
     internal = "AND COALESCE(u.is_internal_test, FALSE) = FALSE" if exclude_internal else ""
-    end = cutoff + timedelta(days=1)  # --cutoff включительно
+    internal_visits = """
+        AND COALESCE(e.payload_json->>'internal_test', 'false') <> 'true'
+        AND NOT EXISTS (
+            SELECT 1 FROM experiment_events marked
+            LEFT JOIN users owner ON owner.id = marked.user_id
+            WHERE marked.browser_session_id = e.browser_session_id
+              AND (COALESCE(owner.is_internal_test, FALSE) = TRUE
+                   OR marked.payload_json->>'internal_test' = 'true')
+        )
+    """ if exclude_internal else ""
+    end = cutoff + timedelta(days=1)  # Include the entire cutoff date in UTC.
     try:
         async with engine.connect() as c:
             # Nпер: браузеры; канал берём из события (initial_ref известен ещё до регистрации).
             visits = (await c.execute(text("""
-                SELECT e.browser_session_id AS bsid, MIN(e.channel_type) AS ch
+                SELECT DISTINCT ON (e.browser_session_id)
+                       e.browser_session_id AS bsid, COALESCE(u.channel_type, e.channel_type, 'none') AS ch
                 FROM experiment_events e LEFT JOIN users u ON u.id = e.user_id
                 WHERE e.event_type = 'page_visit' AND e.browser_session_id IS NOT NULL AND e.created_at < :end
-                """ + internal + """
-                GROUP BY e.browser_session_id"""), {"end": end})).all()
+                """ + internal + internal_visits + """
+                ORDER BY e.browser_session_id, e.created_at, e.id"""), {"end": end})).all()
             # Пользователи с итогом поездки.
             rider_rows = (await c.execute(text("""
                 SELECT u.id, COALESCE(u.channel_type, 'none') AS ch, MIN(e.created_at) AS first_summary
@@ -101,9 +112,9 @@ async def collect(url, cutoff, exclude_internal):
 
 def build_rows(data):
     cols = [(k, label) for k, label in CHANNELS]
-    total = {f: sum(data[k][f] for k, _ in CHANNELS) for f in data["none"]}
-    cells = [(label, data[k], k) for k, label in cols] + [("Итого", total, "total")]
-    cells.append((DIAG[1], data[DIAG[0]], "none"))
+    total = {f: sum(data[k][f] for k in data) for f in data["none"]}
+    cells = [(label, data[k], k) for k, label in cols]
+    cells += [(DIAG[1], data[DIAG[0]], "none"), ("Итого", total, "total")]
 
     def ratio_rows(d, key):
         # Kрек определён только для 1-го круга: в остальных колонках — источник «н/п».
@@ -134,21 +145,47 @@ def render(header, rows, cutoff, exclude_internal):
     md = [f"Таблица Б.1 · срез на {cutoff:%Y-%m-%d}" + (" · внутренние аккаунты исключены" if exclude_internal else ""), "",
           "| " + " | ".join(header) + " |", "|" + "|".join(["---"] * len(header)) + "|"]
     md += ["| " + " | ".join(r) + " |" for r in rows]
+    md += ["", "Срез: конец указанной даты (UTC). «Итого» включает все четыре канала, в том числе без метки.",
+           "н/р — нулевой знаменатель; н/п — показатель неприменим (Kрек вне 1-го круга).",
+           "Nпер — уникальные browser_session_id с page_visit; Nезд — пользователи с summary_viewed.",
+           "Закрытое окно: 7 суток от первого summary_viewed; Nакт — не менее 3 корректных поездок "
+           "за 7 суток от первой корректной поездки (длительность > 30 с, расстояние ≥ 1 км).",
+           "Заявки «Про» считаются среди Nакт. Предзаказ — не оплата; приёма платежей в MVP нет."]
     buf = io.StringIO()
     csv.writer(buf, lineterminator="\n").writerows([header] + rows)
     return "\n".join(md), buf.getvalue()
 
 
+def database_url():
+    """Resolve connection settings for both local runs and compose exec."""
+    raw = os.getenv("DATABASE_URL", "").strip()
+    if raw:
+        url = make_url(raw)
+        if url.drivername in {"postgres", "postgresql"}:
+            url = url.set(drivername="postgresql+asyncpg")
+        return url
+    required = ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB")
+    if not all(os.getenv(name) for name in required):
+        raise ValueError("Задайте DATABASE_URL или POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB")
+    return URL.create(
+        "postgresql+asyncpg", username=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"], database=os.environ["POSTGRES_DB"],
+        host=os.getenv("POSTGRES_HOST", "postgres"), port=int(os.getenv("POSTGRES_PORT", "5432")),
+    )
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cutoff", required=True, help="Дата среза YYYY-MM-DD (включительно)")
+    ap.add_argument("--cutoff", default=datetime.now(timezone.utc).date().isoformat(),
+                    help="Дата среза YYYY-MM-DD включительно (по умолчанию сегодня, UTC)")
     ap.add_argument("--exclude-internal", action="store_true", help="Исключить is_internal_test = TRUE")
     ap.add_argument("--csv", help="Путь для сохранения CSV (по умолчанию печатается после Markdown)")
     args = ap.parse_args(argv)
-    url = os.getenv("DATABASE_URL", "").strip()
-    if not url:
-        sys.exit("DATABASE_URL не задан")
-    cutoff = datetime.strptime(args.cutoff, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    try:
+        url = database_url()
+        cutoff = datetime.strptime(args.cutoff, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        ap.error(str(exc))
     data = asyncio.run(collect(url, cutoff, args.exclude_internal))
     md, csv_text = render(*build_rows(data), cutoff, args.exclude_internal)
     print(md)
