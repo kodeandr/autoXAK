@@ -18,13 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, text
 
 from app.core.database import get_db
-from app.models.db_models import User, Trip, LoginAttempt
+from app.models.db_models import User, Trip, LoginAttempt, ExperimentEvent, ProPreorder
 from app.core.security import create_access_token, decode_access_token, SECRET_KEY, hash_password, verify_password
 from app.api.dependencies import require_user, bearer
 from fastapi.security import HTTPAuthorizationCredentials
 from app.models.recordings import TripRecording, RecordingVehicle
 from app.models.db_models import CPALead
-from app.services.experiment import apply_ref, ensure_referral_code, transfer_attribution, sanitize_ref
+from app.services.experiment import apply_ref, ensure_referral_code, transfer_attribution, record_event, lock_browser_attribution
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Аутентификация (Яндекс ID + Гость)"])
 
@@ -55,6 +55,7 @@ class GuestPayload(BaseModel):
     car_id: Optional[str] = Field(default="haval_jolion_15t_4wd", max_length=100)
     ref: Optional[str] = Field(default=None, max_length=128)
     internal_test: Optional[bool] = None
+    browser_session_id: Optional[str] = Field(default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
 
 
 class HandshakePayload(BaseModel):
@@ -93,12 +94,26 @@ async def _merge_guest(db, guest, target):
         return  # Retry after a lost HTTP response.
     if not guest.is_guest or guest.merged_into:
         raise HTTPException(403, "Guest session proof is required")
+    # Anonymous landing requests use the same browser lock but never lock user rows.
+    browsers = await db.scalars(select(ExperimentEvent.browser_session_id).where(
+        ExperimentEvent.user_id == guest.id, ExperimentEvent.browser_session_id.is_not(None),
+    ).distinct().order_by(ExperimentEvent.browser_session_id))
+    for browser_id in browsers:
+        await lock_browser_attribution(db, browser_id)
     for field in ("total_savings_rub", "total_fuel_saved_liters", "range_bank_km", "total_distance_km", "total_trips", "current_oil_wear_percent"):
         value = (getattr(target, field) or 0) + (getattr(guest, field) or 0)
         setattr(target, field, min(100.0, value) if field == "current_oil_wear_percent" else value)
         setattr(guest, field, 0)
-    for table in (Trip, TripRecording, CPALead):
+    for table in (Trip, TripRecording, CPALead, ExperimentEvent):
         await db.execute(update(table).where(table.user_id == guest.id).values(user_id=target.id))
+    # Keep one deterministic preorder when both identities already submitted; retain all events.
+    orders = (await db.scalars(select(ProPreorder).where(ProPreorder.user_id.in_([guest.id, target.id]))
+                               .order_by(ProPreorder.created_at, ProPreorder.id))).all()
+    if orders:
+        for duplicate in orders[1:]:
+            await db.delete(duplicate)
+        await db.flush()
+        orders[0].user_id = target.id
     profile = await db.get(RecordingVehicle, guest.id)
     if profile:
         if await db.get(RecordingVehicle, target.id) is None:
@@ -327,12 +342,20 @@ async def continue_as_guest(
     car_id = (payload.car_id if payload and payload.car_id else None) or "haval_jolion_15t_4wd"
 
     if requested_id and requested_id.startswith(("guest_", "dev_")):
-        stmt = select(User).where(User.id == requested_id)
+        stmt = select(User).where(User.id == requested_id).with_for_update()
         existing = (await db.execute(stmt)).scalar_one_or_none()
         if existing:
             owner = await require_user(credentials, db)
             if owner.id != requested_id or not owner.is_guest:
                 raise HTTPException(403, "Guest session proof is required")
+            apply_ref(existing, payload.ref)
+            if payload.internal_test:
+                existing.is_internal_test = True
+            if payload.browser_session_id:
+                await record_event(db, event_type="page_visit", user=existing,
+                                   browser_session_id=payload.browser_session_id, initial_ref=payload.ref,
+                                   trip_id=None, payload=None, internal_test=bool(payload.internal_test))
+            await db.commit()
             token = create_access_token(user_id=existing.id)
             return AuthTokenResponse(
                 token=token,
@@ -355,11 +378,16 @@ async def continue_as_guest(
         service_cost_rub=9500.0,
         total_savings_rub=0.0,
         current_oil_wear_percent=0.0,
-        is_internal_test=bool(payload and payload.internal_test and os.getenv("ALLOW_INTERNAL_TEST_FLAG") == "1"),
+        is_internal_test=bool(payload and payload.internal_test),
     )
     apply_ref(guest_user, payload.ref if payload else None)
     await ensure_referral_code(db, guest_user)
     db.add(guest_user)
+    if payload and payload.browser_session_id:
+        await db.flush()
+        await record_event(db, event_type="page_visit", user=guest_user,
+                           browser_session_id=payload.browser_session_id, initial_ref=payload.ref,
+                           trip_id=None, payload=None, internal_test=bool(payload.internal_test))
     await db.commit()
     await db.refresh(guest_user)
 

@@ -17,6 +17,7 @@ COPY --chown=autoxak:autoxak app ./app
 COPY --chown=autoxak:autoxak static ./static
 COPY --chown=autoxak:autoxak seed_fleet.py seed_fuel_prices.py ./
 COPY --chown=autoxak:autoxak deploy/entrypoint.py ./deploy/entrypoint.py
+COPY --chown=autoxak:autoxak scripts/export_kt4_stats.py ./scripts/export_kt4_stats.py
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \

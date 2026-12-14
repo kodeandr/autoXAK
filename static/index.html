@@ -820,7 +820,7 @@
         <!-- Карточка "Моя экономия" -->
         <div class="savings-card">
             <div class="savings-card-top">
-                <span class="savings-card-title">Моя экономия</span>
+                <span class="savings-card-title">Расчётная экономия</span>
                 <svg class="wallet-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M20 12V8H6a2 2 0 0 1-2-2c0-1.1.9-2 2-2h12v4"/>
                     <path d="M4 6v12c0 1.1.9 2 2 2h14v-4"/>
@@ -828,7 +828,8 @@
                 </svg>
             </div>
             <a href="/history" class="savings-amount-big" id="cockpit-savings-val">+0 ₽</a>
-            <p class="progress-caption" id="savings-empty-caption">Экономия появится после поездки</p>
+            <p class="progress-caption" id="savings-empty-caption">Расчётная экономия появится после поездки</p>
+            <p class="progress-caption">Модельная оценка относительно базового лихача, а не начисление денег.</p>
             <div class="savings-card-divider"></div>
             <a href="/history" class="savings-card-bottom">
                 <span class="history-link-text">История поездок</span>
@@ -1006,12 +1007,12 @@
                         <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>
                     </svg>
                 </div>
-                <span class="trophy-text">Выгода сохранена</span>
+                <span class="trophy-text">Оценка сохранена</span>
             </div>
 
             <div class="summary-big-amount" id="sum-savings-rub">+0.00 ₽</div>
             <div class="summary-sub-caption">
-                Сэкономлено на топливе<br>относительно лихача
+                Расчётная экономия на топливе<br>относительно базового лихача
             </div>
 
             <!-- Баннер отсутствия связи (показывается при оффлайне) -->
@@ -1734,16 +1735,20 @@
     })();
 
     // ==================== ЗАВЕРШЕНИЕ И ОТКРЫТИЕ ЭКРАНА "ИТОГ ПОЕЗДКИ" ====================
-    let finishedResult=null;
+    let finishedResult=null, experimentSummaryVersion=0;
     function showTripSummary(result, payload, pending) {
+        experimentSummaryVersion++;
+        experimentShareUrl='';
+        document.getElementById('share-block').style.display='none';
+        document.getElementById('share-copy-btn').textContent='Скопировать ссылку';
         const value=(id,n,format=String)=>{document.getElementById(id).textContent=Number.isFinite(n)?format(n):'—';};
         value('sum-savings-rub',result.cost_savings_rub,n=>`${n>=0?'+':''}${n.toFixed(2)} ₽`);
         value('sum-starts',result.harsh_accel_count);value('sum-brakes',result.harsh_brake_count);
         value('sum-bumps',result.road_anomalies_count);value('sum-idle',result.traffic_jam_seconds,n=>`${Math.round(n/60)} мин`);
         value('sum-distance',result.distance_km,formatDistance);value('sum-duration',result.duration_seconds,formatDurationHoursMins);
         value('sum-smooth',result.smooth_score,n=>`${n}/100`);
-        document.querySelector('#summary-modal .trophy-text').textContent=pending?'Ожидает синхронизации':'Выгода сохранена';
-        document.querySelector('#summary-modal .summary-sub-caption').textContent='Сэкономлено на топливе относительно лихача';
+        document.querySelector('#summary-modal .trophy-text').textContent=pending?'Ожидает синхронизации':'Оценка сохранена';
+        document.querySelector('#summary-modal .summary-sub-caption').textContent='Расчётная экономия на топливе относительно базового лихача';
         document.getElementById('sum-offline-banner').textContent='Поездка синхронизируется при появлении сети. Итог будет уточнён.';
         document.getElementById('sum-offline-banner').classList.toggle('visible',pending);
         document.getElementById('summary-modal').classList.add('active');
@@ -1756,13 +1761,14 @@
     function experimentAfterSummary(result) {
         if(!window.AutoXAKSession || !AutoXAKSession.trackEvent) return;
         const sid=result&&result.session_id?String(result.session_id):null;
-        // summary_viewed: один раз на поездку и только для завершённой синхронизированной поездки.
+        const version=experimentSummaryVersion;
+        // summary_viewed is sent once per synchronized trip.
         try {
             const key='autoxak_summary_viewed_'+sid;
             if(sid && !localStorage.getItem(key)){localStorage.setItem(key,'1');AutoXAKSession.trackEvent('summary_viewed',{trip_id:sid});}
         } catch(_) {}
         AutoXAKSession.getExperimentStatus().then(status=>{
-            if(!status) return;
+            if(!status || version!==experimentSummaryVersion || !document.getElementById('summary-modal').classList.contains('active')) return;
             if(status.show_share){
                 experimentShareUrl=status.share_url||'';
                 document.getElementById('share-block').style.display=experimentShareUrl?'block':'none';

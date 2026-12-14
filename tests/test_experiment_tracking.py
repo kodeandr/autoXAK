@@ -38,6 +38,60 @@ async def _dispose_engine():
 
 
 # ---------------------------------------------------------------------------
+# Additive migrations on pre-existing production tables
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "sqlite"])
+async def test_initialize_schema_adds_tracking_columns_before_index(monkeypatch, tmp_path, dialect):
+    from sqlalchemy import inspect, text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    import app.core.database as database
+
+    original = database.engine
+    schema = "experiment_migration_" + uuid.uuid4().hex
+    if dialect == "postgresql":
+        async with original.begin() as connection:
+            await connection.execute(text(f"CREATE SCHEMA {schema}"))
+        isolated = create_async_engine(database.DATABASE_URL, connect_args={
+            "server_settings": {"search_path": schema},
+        })
+    else:
+        pytest.importorskip("aiosqlite")
+        isolated = create_async_engine("sqlite+aiosqlite:///" + (tmp_path / "legacy.db").as_posix())
+    try:
+        async with isolated.begin() as connection:
+            await connection.run_sync(database.Base.metadata.create_all)
+            await connection.execute(User.__table__.insert().values(id="legacy-user"))
+            await connection.execute(text("DROP INDEX ix_users_referral_code"))
+            for name in ("initial_ref", "channel_type", "is_internal_test", "referral_code"):
+                await connection.execute(text(f"ALTER TABLE users DROP COLUMN {name}"))
+        monkeypatch.setattr(database, "engine", isolated)
+        await database.initialize_schema()
+        await database.initialize_schema()
+        async with isolated.connect() as connection:
+            columns = await connection.run_sync(lambda sync: {
+                c["name"]: c for c in inspect(sync).get_columns("users")
+            })
+            indexes = await connection.run_sync(lambda sync: inspect(sync).get_indexes("users"))
+            for name, length in (("initial_ref", 64), ("channel_type", 32), ("referral_code", 64)):
+                assert columns[name]["type"].length == length
+            assert columns["channel_type"]["nullable"] is False
+            assert columns["is_internal_test"]["nullable"] is False
+            assert any(i["name"] == "ix_users_referral_code" and i["unique"] for i in indexes)
+            row = (await connection.execute(select(
+                User.id, User.initial_ref, User.channel_type, User.is_internal_test, User.referral_code,
+            ))).one()
+            assert tuple(row) == ("legacy-user", None, "none", False, None)
+    finally:
+        monkeypatch.setattr(database, "engine", original)
+        await isolated.dispose()
+        if dialect == "postgresql":
+            async with original.begin() as connection:
+                await connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+
+
+# ---------------------------------------------------------------------------
 # Классификация каналов (c1_* / r_* / cold_* / без метки)
 # ---------------------------------------------------------------------------
 
@@ -660,3 +714,118 @@ async def test_collect_seven_day_window_boundary():
     await _run([0, 2, 8], expect_active=False)
     # Ровно 7 суток (включительно по <= first+7d) -> Nакт.
     await _run([0, 1, 7], expect_active=True)
+
+
+def test_export_total_includes_unattributed_visits():
+    from scripts.export_kt4_stats import build_rows
+
+    fields = ("npep", "nride", "closed", "open", "active", "preorder", "monthly", "yearly", "paying")
+    data = {channel: dict.fromkeys(fields, 0) for channel in ("circle1", "circle2", "cold", "none")}
+    data["circle1"]["npep"] = 2
+    data["none"]["npep"] = 3
+    header, rows = build_rows(data)
+    visits = next(row for row in rows if row[0] == "Nпер")
+    assert visits[header.index("Итого")] == "5"
+
+
+def test_export_database_url_compose_exec_and_async_driver(monkeypatch):
+    from scripts.export_kt4_stats import database_url
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("POSTGRES_USER", "autoxak")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test@:/?#password")
+    monkeypatch.setenv("POSTGRES_DB", "autoxak_test")
+    monkeypatch.delenv("POSTGRES_HOST", raising=False)
+    monkeypatch.delenv("POSTGRES_PORT", raising=False)
+    url = database_url()
+    assert url.drivername == "postgresql+asyncpg"
+    assert url.host == "postgres" and url.port == 5432
+    assert url.password == "test@:/?#password"
+    monkeypatch.setenv("DATABASE_URL", "postgresql://local:pass@localhost:55432/report")
+    assert database_url().drivername == "postgresql+asyncpg"
+    assert database_url().database == "report"
+
+
+def test_export_cli_defaults_to_today_utc(monkeypatch, capsys):
+    import scripts.export_kt4_stats as exporter
+
+    seen = {}
+
+    async def fake_collect(url, cutoff, exclude_internal):
+        seen.update(cutoff=cutoff, exclude_internal=exclude_internal)
+        fields = ("npep", "nride", "closed", "open", "active", "preorder", "monthly", "yearly", "paying")
+        return {channel: dict.fromkeys(fields, 0) for channel in ("circle1", "circle2", "cold", "none")}
+
+    monkeypatch.setattr(exporter, "collect", fake_collect)
+    exporter.main(["--exclude-internal"])
+    assert seen["cutoff"].date() == datetime.now(timezone.utc).date()
+    assert seen["exclude_internal"] is True
+    output = capsys.readouterr().out
+    assert "н/р" in output and "н/п" in output
+    assert "внутренние аккаунты исключены" in output
+    assert "UTC" in output and "Итого" in output
+
+
+async def test_export_excludes_anonymous_internal_and_duplicate_browser_visits(experiment_user):
+    from app.core.database import DATABASE_URL
+    from scripts.export_kt4_stats import collect
+
+    cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    created_at = cutoff - timedelta(days=1)
+    anonymous_id = "b_marked_" + uuid.uuid4().hex
+    linked_id = "b_linked_" + uuid.uuid4().hex
+    before_excluded = await collect(DATABASE_URL, cutoff, True)
+    before_included = await collect(DATABASE_URL, cutoff, False)
+    try:
+        async with async_session_factory() as session:
+            user = await session.get(User, experiment_user)
+            user.is_internal_test = True
+            user.initial_ref = "c1_export"
+            user.channel_type = "circle1"
+            session.add_all([
+                ExperimentEvent(event_type="page_visit", browser_session_id=anonymous_id,
+                                channel_type="circle1", created_at=created_at,
+                                payload_json={"internal_test": True}),
+                ExperimentEvent(event_type="page_visit", browser_session_id=linked_id,
+                                channel_type="circle1", created_at=created_at),
+                ExperimentEvent(event_type="page_visit", browser_session_id=linked_id,
+                                channel_type="circle1", created_at=created_at, user_id=user.id),
+            ])
+            await session.commit()
+        excluded = await collect(DATABASE_URL, cutoff, True)
+        included = await collect(DATABASE_URL, cutoff, False)
+        assert excluded["circle1"]["npep"] == before_excluded["circle1"]["npep"]
+        assert included["circle1"]["npep"] - before_included["circle1"]["npep"] == 2
+    finally:
+        async with async_session_factory() as session:
+            await session.execute(delete(ExperimentEvent).where(
+                ExperimentEvent.browser_session_id.in_([anonymous_id, linked_id]),
+            ))
+            await session.commit()
+
+
+async def test_export_uses_first_visit_channel_not_alphabetical_minimum():
+    from app.core.database import DATABASE_URL
+    from scripts.export_kt4_stats import collect
+
+    cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    browser_id = "b_first_" + uuid.uuid4().hex
+    before = await collect(DATABASE_URL, cutoff, True)
+    try:
+        async with async_session_factory() as session:
+            session.add_all([
+                ExperimentEvent(event_type="page_visit", browser_session_id=browser_id,
+                                channel_type="cold", created_at=cutoff - timedelta(days=2)),
+                ExperimentEvent(event_type="page_visit", browser_session_id=browser_id,
+                                channel_type="circle1", created_at=cutoff - timedelta(days=1)),
+            ])
+            await session.commit()
+        after = await collect(DATABASE_URL, cutoff, True)
+        assert after["cold"]["npep"] - before["cold"]["npep"] == 1
+        assert after["circle1"]["npep"] == before["circle1"]["npep"]
+    finally:
+        async with async_session_factory() as session:
+            await session.execute(delete(ExperimentEvent).where(
+                ExperimentEvent.browser_session_id == browser_id,
+            ))
+            await session.commit()

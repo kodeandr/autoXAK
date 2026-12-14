@@ -201,6 +201,7 @@
 
         <button type="button" class="btn-yandex" onclick="showAuthForm('login')">Войти</button>
         <button type="button" class="auth-link" onclick="showAuthForm('register')">Зарегистрироваться</button>
+        <p id="guest-privacy-notice" class="privacy-notice">Информация по 152-ФЗ: для поездок обрабатываются координаты и данные датчиков, для статистики — технический идентификатор и события использования. Не указывайте ФИО, телефон или номер автомобиля.</p>
         <p id="welcome-error" class="field-error" role="alert"></p>
     </div>
     </div>
@@ -221,6 +222,7 @@
             <p id="auth-error" class="auth-error" role="alert" hidden></p>
             <button id="auth-submit" class="btn-guest" type="submit">Войти</button>
         </form>
+        <p id="register-privacy-notice" class="privacy-notice" hidden>Информация по 152-ФЗ: для аккаунта нужны логин и пароль; для поездок обрабатываются координаты и данные датчиков, для статистики — технический идентификатор и события использования. Не используйте ФИО или телефон в логине.</p>
         <button id="auth-switch" type="button" class="auth-link" onclick="showAuthForm(authMode==='login'?'register':'login')">Нет аккаунта? Зарегистрироваться</button>
     </section>
 </div>
@@ -238,6 +240,7 @@ function showAuthForm(mode) {
     document.getElementById('credentials-view').hidden=false;
     document.getElementById('auth-title').textContent=register?'Создать аккаунт':'Вход';
     document.getElementById('register-description').hidden=!register;
+    document.getElementById('register-privacy-notice').hidden=!register;
     document.getElementById('auth-submit').textContent=register?'Создать аккаунт':'Войти';
     document.getElementById('auth-switch').textContent=register?'Уже есть аккаунт? Войти':'Нет аккаунта? Зарегистрироваться';
     document.getElementById('auth-password').autocomplete=register?'new-password':'current-password';
@@ -270,9 +273,14 @@ document.getElementById('credentials-form').addEventListener('submit',async even
     errorBox.hidden=true;
     if(authMode==='login' && Date.now()<blockedUntil) {errorBox.textContent='Слишком много попыток. Попробуйте позже';errorBox.hidden=false;return;}
     submitting=true;button.disabled=true;button.setAttribute('aria-busy','true');
-    const mode=authMode, previous=AutoXAKSession.getUserId();
-    const guest=AutoXAKSession.isGuest() && previous && AutoXAKSession.getToken();
+    const mode=authMode;
     try {
+        // Registration upgrades a proven guest so first-touch attribution is retained.
+        if (mode==='register' && (!AutoXAKSession.getToken() || AutoXAKSession.isGuest())) {
+            await AutoXAKSession.ensureAuthenticated({newGuest:true});
+        }
+        const previous=AutoXAKSession.getUserId();
+        const guest=AutoXAKSession.isGuest() && previous && AutoXAKSession.getToken();
         if (guest) await AutoXAKSession.syncPendingProfile();
         const {response,data}=await AutoXAKSession.fetchJSON('/api/v1/auth/'+mode, {
             method:'POST',headers:{'Content-Type':'application/json',...(guest?AutoXAKSession.getAuthHeaders():{})},
