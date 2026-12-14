@@ -1,0 +1,23 @@
+{
+  "experiment": "DSP_Pipeline_and_Performance_Benchmark",
+  "performance_chunk_processing": {
+    "chunk_duration_sec": 60.0,
+    "samples_count": 3000,
+    "sampling_frequency_hz": 50.0,
+    "processing_time_ms": 0.19,
+    "sla_threshold_ms": 50.0,
+    "compliance": true
+  },
+  "z_shock_veto": {
+    "vertical_threshold_mps2": 4.2,
+    "refractory_period_sec": 0.7,
+    "speed_activation_threshold_kmh": 7.2,
+    "anomalies_detected_and_masked": 3
+  },
+  "rdp_compression": {
+    "raw_gps_points": 1000,
+    "compressed_points": 3,
+    "compression_ratio_percent": 99.7,
+    "target_range": "80-85%"
+  }
+}

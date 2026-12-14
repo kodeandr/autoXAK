@@ -25,3 +25,7 @@ backups/
 backups-migration-*/
 .migration-secrets.json
 .staging/
+
+# Raw research datasets: never commit VED archives, unpacked CSVs or OBD field logs.
+data/ved_raw/
+data/obd_field/
