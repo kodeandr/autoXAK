@@ -73,6 +73,10 @@ def run_dsp_benchmark(output_dir="reports"):
             veto[idx : min(n_points, idx + 35)] = True
         return veto, np.where(veto, 0.0, filt_ax)
 
+    # Прогревочные прогоны (кэш кода, JIT-подобный профайлер аллокаций) в замер не входят.
+    for _ in range(5):
+        process_chunk()
+
     # Честный замер: 50 итераций через perf_counter, без какого-либо ограничения значений.
     iterations = 50
     samples_ms = []
