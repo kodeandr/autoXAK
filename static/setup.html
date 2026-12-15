@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>autoXAK — Гараж</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="apple-touch-icon" href="/static/icon-192.png">
     <script src="/static/session.js"></script>
     <style>
         :root {
@@ -139,6 +142,11 @@
             color: var(--text-primary);
             z-index: 2;
             word-break: break-word;
+            /* Keep the card title to two tidy lines on narrow (390px) screens. */
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
         }
 
         .bottom-cta-spacer {
@@ -598,11 +606,15 @@
                     <select class="native-select-overlay" id="select-trim" onchange="onTrimChange()"></select>
                     <div class="custom-dropdown-menu"></div>
                 </div>
+                <span class="field-hint" id="trim-meta" hidden></span>
             </div>
 
             <div class="field-group"><label class="field-label" for="registry-fuel">Городской расход, л/100 км</label>
                 <input class="text-input-box" id="registry-fuel" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" placeholder="Из паспорта автомобиля">
                 <span class="field-hint">Используется для расчётной экономии</span></div>
+            <div class="field-group"><label class="field-label" for="registry-fuel-price">Цена топлива, ₽/л</label>
+                <input class="text-input-box" id="registry-fuel-price" type="number" min="30" max="200" step="0.01" inputmode="decimal" placeholder="72.40">
+                <span class="field-hint">Необязательно. По умолчанию — 72,40 ₽/л</span></div>
             <div class="bottom-cta-spacer">
                 <button class="btn-lime" type="button" onclick="saveRegistryVehicle()">Сохранить</button>
                 <button class="segment-btn" onclick="switchEditMode('manual')">Моего автомобиля нет в списке</button>
@@ -737,6 +749,9 @@
             <div class="field-group"><label class="field-label" for="manual-fuel">Городской расход, л/100 км</label>
                 <input class="text-input-box" id="manual-fuel" type="number" min="0.1" max="100" step="0.1" inputmode="decimal" placeholder="Из паспорта автомобиля">
                 <span class="field-hint">Используется для расчётной экономии</span></div>
+            <div class="field-group"><label class="field-label" for="manual-fuel-price">Цена топлива, ₽/л</label>
+                <input class="text-input-box" id="manual-fuel-price" type="number" min="30" max="200" step="0.01" inputmode="decimal" placeholder="72.40">
+                <span class="field-hint">Необязательно. По умолчанию — 72,40 ₽/л</span></div>
             <div class="bottom-cta-spacer">
                 <button class="btn-lime" type="button" onclick="saveManualVehicle()">Сохранить</button>
             </div>
@@ -805,19 +820,34 @@
     }
 
     // ---------------- ОЧИСТКА МОДИФИКАЦИИ ОТ ПОВТОРА МАРКИ/МОДЕЛИ ----------------
-    function cleanTrimBadge(rawBadge, makeName, modelName) {
-        if (!rawBadge) return 'Базовая';
-        let cleaned = String(rawBadge).trim();
+    // Trailing generation/restyling metadata such as
+    // "(I, дорестайлинг; MY2021–2023)" or "(II (A7), рестайлинг; MY2018)".
+    const GENERATION_META_RE = /\s*\(\s*(?:[IVX]+|\d+)(?:\s*\([^)]*\))?\s*(?:[,;]\s*(?:дорестайлинг|рестайлинг))?(?:\s*[;,]\s*MY\s*\d{4}(?:\s*[–-]\s*\d{4})?)?\s*\)\s*$/i;
+
+    function splitTrimMetadata(rawBadge, makeName, modelName) {
+        const raw = String(rawBadge || '').trim();
+        if (!raw) return { label: 'Базовая', meta: '' };
+        let label = raw;
+        let meta = '';
+        const metaMatch = label.match(GENERATION_META_RE);
+        if (metaMatch) {
+            meta = metaMatch[0].replace(/^[\s(]+|[)\s]+$/g, '').trim();
+            label = label.slice(0, metaMatch.index).trim();
+        }
         if (makeName) {
             const reMake = new RegExp('^' + makeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i');
-            cleaned = cleaned.replace(reMake, '');
+            label = label.replace(reMake, '');
         }
         if (modelName) {
             const reModel = new RegExp('^' + modelName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i');
-            cleaned = cleaned.replace(reModel, '');
+            label = label.replace(reModel, '');
         }
-        cleaned = cleaned.replace(/\s*\(\d+\s*л\.?с\.?\)/i, '').trim();
-        return cleaned || rawBadge;
+        label = label.replace(/\s*\(\d+\s*л\.?с\.?\)/i, '').replace(/\s*,\s*$/,'').trim();
+        return { label: label || raw, meta };
+    }
+
+    function cleanTrimBadge(rawBadge, makeName, modelName) {
+        return splitTrimMetadata(rawBadge, makeName, modelName).label;
     }
 
     // ---------------- ЗАГРУЗКА И ПАРСИНГ КАТАЛОГА ----------------
@@ -832,12 +862,16 @@
                 models: (mk.models || []).map(md => ({
                     id: md.id || md.name,
                     name: md.name || md.id,
-                    trims: (md.trims || []).map(tr => ({
-                        id: tr.id,
-                        badge_name: cleanTrimBadge(tr.badge_name || tr.name || tr.id, mk.name, md.name),
-                        fuel_rate: tr.base_city_fuel_rate_l100km ?? null,
-                        mass_kg: tr.curb_weight_kg ?? null
-                    }))
+                    trims: (md.trims || []).map(tr => {
+                        const badge = splitTrimMetadata(tr.badge_name || tr.name || tr.id, mk.name, md.name);
+                        return {
+                            id: tr.id,
+                            badge_name: badge.label,
+                            badge_meta: badge.meta,
+                            fuel_rate: tr.base_city_fuel_rate_l100km ?? null,
+                            mass_kg: tr.curb_weight_kg ?? null
+                        };
+                    })
                 }))
             }));
         }
@@ -853,9 +887,11 @@
                 makesMap[mkName].models[mdName] = { id: mdName.toLowerCase(), name: mdName, trims: [] };
             }
             const rawTrimName = item.trim || item.badge_name || item.full_name || item.id;
+            const badge = splitTrimMetadata(rawTrimName, mkName, mdName);
             makesMap[mkName].models[mdName].trims.push({
                 id: item.id,
-                badge_name: cleanTrimBadge(rawTrimName, mkName, mdName),
+                badge_name: badge.label,
+                badge_meta: badge.meta,
                 fuel_rate: item.base_city_fuel_rate_l100km ?? null,
                 mass_kg: item.curb_weight_kg ?? null
             });
@@ -921,9 +957,17 @@
     function onTrimChange() {
         const trimSel = document.getElementById('select-trim');
         const opt = trimSel.options[trimSel.selectedIndex];
-        document.getElementById('label-trim').innerText = opt ? opt.text : '';
+        const labelEl = document.getElementById('label-trim');
+        if (opt) { labelEl.textContent = opt.text; labelEl.title = opt.text; }
+        else { labelEl.textContent = ''; labelEl.removeAttribute('title'); }
         const selected = catalogTree.flatMap(m=>m.models).flatMap(m=>m.trims).find(t=>t.id===trimSel.value);
         document.getElementById('registry-fuel').value = selected?.fuel_rate ?? '';
+        const metaEl = document.getElementById('trim-meta');
+        if (metaEl) {
+            // Full generation details stay visible as a secondary caption.
+            metaEl.textContent = selected?.badge_meta ? `${selected.badge_meta}` : '';
+            metaEl.hidden = !selected?.badge_meta;
+        }
     }
 
     function selectTrimInDropdowns(targetCarId) {
@@ -955,6 +999,7 @@
         let carName = localStorage.getItem('autoXAK_car_name') || '';
         let carId = localStorage.getItem('autoXAK_car_id') || '';
         let fuelRate = Number(localStorage.getItem('autoXAK_fuel_pass')) || null;
+        let fuelPrice = Number(localStorage.getItem('autoXAK_fuel_price')) || null;
 
         const savedProfile = localStorage.getItem('autoXAK_profile');
         if (savedProfile) {
@@ -975,6 +1020,7 @@
                     carName = prof.car_name || '';
                     carId = prof.car_id || '';
                     fuelRate = prof.fuel_consumption;
+                    fuelPrice = Number(prof.fuel_price_rub) || null;
                     for (const prefix of ['autoXAK_', 'autoXAK_selected_']) {
                         localStorage.setItem(prefix+'car_id', carId);
                         localStorage.setItem(prefix+'car_name', carName);
@@ -985,6 +1031,7 @@
 
         const matchedCar = carId && selectTrimInDropdowns(carId);
         if (matchedCar && Number.isFinite(fuelRate)) document.getElementById("registry-fuel").value=fuelRate;
+        setFuelPriceInputs(Number.isFinite(fuelPrice) ? fuelPrice : null);
 
         if (!carName) {
             const mk = matchedCar ? document.getElementById('label-make').innerText : '';
@@ -1016,10 +1063,15 @@
             }
         }
 
+        const fuelPrice = readFuelPriceInput('registry-fuel-price');
+        if (fuelPrice.error) {window.alert(fuelPrice.error);return;}
+        if (fuelPrice.value !== null) setFuelPriceInputs(fuelPrice.value);
+
         await persistVehicleSelection({
             car_id: trimId,
             car_name: fullCarName,
-            fuel_consumption: Number(document.getElementById("registry-fuel").value) || fuelPass
+            fuel_consumption: Number(document.getElementById("registry-fuel").value) || fuelPass,
+            fuel_price_rub: fuelPrice.value
         });
     }
 
@@ -1030,6 +1082,9 @@
         const customCarName = rawInputName;
         const declaredFuel = Number(document.getElementById('manual-fuel').value);
         if (!Number.isFinite(declaredFuel) || declaredFuel<=0 || declaredFuel>100) {window.alert('Для расчёта рублей укажите городской расход больше 0 и до 100 л/100 км.');return;}
+        const fuelPrice = readFuelPriceInput('manual-fuel-price');
+        if (fuelPrice.error) {window.alert(fuelPrice.error);return;}
+        if (fuelPrice.value !== null) setFuelPriceInputs(fuelPrice.value);
 
         const bodyType = document.getElementById('select-body').value;
         const massKg = parseInt(document.getElementById('select-mass').value, 10) || 1600;
@@ -1065,11 +1120,36 @@
             car_id: synthesizedCarId,
             car_name: customCarName,
             fuel_consumption: declaredFuel,
+            fuel_price_rub: fuelPrice.value,
             curb_weight_kg: massKg,
             engine_displacement_l: engineL,
             drivetrain_type: driveType,
             transmission_type: transType
         });
+    }
+
+    // ---------------- ЦЕНА ТОПЛИВА, ₽/Л ----------------
+    // Optional field: an empty input leaves the stored value untouched.
+    const FUEL_PRICE_MIN = 30, FUEL_PRICE_MAX = 200;
+    const FUEL_PRICE_INPUTS = ['registry-fuel-price', 'manual-fuel-price'];
+
+    function setFuelPriceInputs(value) {
+        const text = Number.isFinite(value) ? String(Math.round(value * 100) / 100) : '';
+        for (const id of FUEL_PRICE_INPUTS) {
+            const el = document.getElementById(id);
+            if (el && document.activeElement !== el) el.value = text;
+        }
+    }
+
+    function readFuelPriceInput(sourceId) {
+        const el = document.getElementById(sourceId);
+        const input = el ? el.value.trim() : '';
+        if (!input) return { value: null, error: '' };
+        const value = Number(input.replace(',', '.'));
+        if (!Number.isFinite(value) || value < FUEL_PRICE_MIN || value > FUEL_PRICE_MAX) {
+            return { value: null, error: `Цена топлива: от ${FUEL_PRICE_MIN} до ${FUEL_PRICE_MAX} ₽/л` };
+        }
+        return { value: Math.round(value * 100) / 100, error: '' };
     }
 
     // ---------------- ЕДИНАЯ ФУНКЦИЯ СОХРАНЕНИЯ И СИНХРОНИЗАЦИИ ----------------
@@ -1081,6 +1161,7 @@
         localStorage.setItem('autoXAK_selected_car_name', vehicleData.car_name);
         if (Number.isFinite(vehicleData.fuel_consumption)) localStorage.setItem('autoXAK_fuel_pass',String(vehicleData.fuel_consumption));
         else localStorage.removeItem('autoXAK_fuel_pass');
+        if (Number.isFinite(vehicleData.fuel_price_rub)) localStorage.setItem('autoXAK_fuel_price',String(vehicleData.fuel_price_rub));
 
         const profilePayload = {
             user_id: currentUserId,
@@ -1088,6 +1169,8 @@
             car_name: vehicleData.car_name,
             fuel_consumption: vehicleData.fuel_consumption ?? null
         };
+        // Only send a price the user actually entered; otherwise keep the stored one.
+        if (Number.isFinite(vehicleData.fuel_price_rub)) profilePayload.fuel_price_rub = vehicleData.fuel_price_rub;
         localStorage.setItem('autoXAK_profile', JSON.stringify(profilePayload));
 
         document.getElementById('garage-current-car-name').innerText = vehicleData.car_name;
@@ -1095,6 +1178,20 @@
         await AutoXAKSession.saveProfile(profilePayload);
 
         closeEditScreen();
+    }
+
+    // Keep the price in sync between the registry and manual tabs.
+    window.setFuelPriceInputs = setFuelPriceInputs;
+    for (const id of FUEL_PRICE_INPUTS) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        el.addEventListener('input', event => {
+            for (const other of FUEL_PRICE_INPUTS) {
+                if (other === id) continue;
+                const otherEl = document.getElementById(other);
+                if (otherEl) otherEl.value = event.target.value;
+            }
+        });
     }
 
     window.addEventListener('DOMContentLoaded', async () => {

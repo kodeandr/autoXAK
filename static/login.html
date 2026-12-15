@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>autoXAK — Вход</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="apple-touch-icon" href="/static/icon-192.png">
     <link rel="manifest" href="/static/manifest.json">
     <meta name="theme-color" content="#121417">
     <script src="/static/session.js"></script>
@@ -212,7 +215,7 @@
         <form id="credentials-form" novalidate>
             <label for="auth-login">Логин</label>
             <input id="auth-login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Введите логин" aria-describedby="login-hint login-error">
-            <p id="login-hint" class="auth-hint">5–15 латинских букв</p>
+            <p id="login-hint" class="auth-hint">От 5 до 15 латинских букв, без цифр и пробелов</p>
             <p id="login-error" class="field-error" role="alert"></p>
             <label for="auth-password">Пароль</label>
             <div class="password-wrap"><input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" aria-describedby="password-hint password-error">
@@ -229,6 +232,14 @@
 
 <script>
 let authMode='login', submitting=false, blockedUntil=0;
+// Mirrors the backend rule ^[a-zA-Z]{5,15}$ but explains it in plain Russian.
+function describeLoginProblem(login){
+    if(!login) return 'Введите логин: 5–15 латинских букв, без цифр и пробелов';
+    if(/[^a-zA-Z]/.test(login)) return 'Логин: только латинские буквы A–Z, без цифр и пробелов (5–15 символов)';
+    if(login.length<5) return 'Логин: минимум 5 латинских букв (5–15 символов)';
+    if(login.length>15) return 'Логин: максимум 15 латинских букв (5–15 символов)';
+    return '';
+}
 function showWelcome() {
     document.getElementById('welcome-view').hidden=false;
     document.getElementById('credentials-view').hidden=true;
@@ -264,10 +275,13 @@ document.getElementById('credentials-form').addEventListener('submit',async even
     event.preventDefault();
     if(submitting) return;
     const login=document.getElementById('auth-login').value, password=document.getElementById('auth-password').value;
-    const loginError=/^[a-zA-Z]{5,15}$/.test(login)?'':'Используйте 5–15 латинских букв';
+    const loginError=describeLoginProblem(login);
     const passwordError=[...password].length>=8 && [...password].length<=15?'':'Пароль: 8–15 символов';
     document.getElementById('login-error').textContent=loginError;
     document.getElementById('password-error').textContent=passwordError;
+    // Point the browser at the exact field that failed instead of a silent rejection.
+    if(loginError) document.getElementById('auth-login').focus();
+    else if(passwordError) document.getElementById('auth-password').focus();
     if(loginError || passwordError) return;
     const button=document.getElementById('auth-submit'), errorBox=document.getElementById('auth-error');
     errorBox.hidden=true;
