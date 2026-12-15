@@ -1,12 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile/presentation/pages/history_page.dart';
-import 'package:mobile/presentation/widgets/theme.dart';
-import 'package:mobile/domain/models/analytics_data.dart';
 import 'package:mobile/domain/models/auth_session.dart';
-import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/domain/models/dashboard_snapshot.dart';
+import 'package:mobile/domain/models/history_data.dart';
+import 'package:mobile/presentation/pages/history_page.dart';
+import 'package:mobile/presentation/widgets/progress_chart_card.dart';
+import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/providers/analytics_provider.dart';
+import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/sync_provider.dart';
 
 class _FakeAuthNotifier extends AuthNotifier {
   @override
@@ -21,242 +24,304 @@ class _FakeAuthNotifier extends AuthNotifier {
   }
 }
 
+/// `retryQueuedTrip` / `deleteQueuedTrip` are the page's two side effects; they
+/// are replaced so the widget test needs no database, engine or network.
+final List<String> retriedSessions = <String>[];
+final List<String> deletedSessions = <String>[];
+
+ProgressSnapshot _progressWithPoints() => const ProgressSnapshot(
+  days: 7,
+  policy: 'smooth-sample-fraction-1',
+  tripCount: 3,
+  average: 80.0,
+  sufficientData: true,
+  points: [
+    ProgressPoint(date: '2026-12-09', score: null),
+    ProgressPoint(date: '2026-12-10', score: 75.0),
+    ProgressPoint(date: '2026-12-11', score: 85.0),
+    ProgressPoint(date: '2026-12-12', score: null),
+  ],
+  periodStart: '2026-12-09',
+  periodEnd: '2026-12-15',
+);
+
+Widget _build({
+  required List<HistoryTrip> trips,
+  String? serverError,
+  ProgressSnapshot? progress,
+  PeriodAnalytics? period,
+}) {
+  return ProviderScope(
+    overrides: [
+      authProvider.overrideWith(_FakeAuthNotifier.new),
+      historyProvider.overrideWith(
+        (ref, userId) async =>
+            HistoryLoad(trips: trips, serverError: serverError),
+      ),
+      progressPointsProvider.overrideWith(
+        (ref, key) async => progress ?? const ProgressSnapshot(days: 7),
+      ),
+      analyticsPeriodProvider.overrideWith(
+        (ref, key) async =>
+            period ??
+            const PeriodAnalytics(summary: PeriodSummary(totalTrips: 0)),
+      ),
+      retryQueuedTripOverride,
+      deleteQueuedTripOverride,
+    ],
+    child: MaterialApp(
+      theme: AppTheme.buildTheme(),
+      home: const HistoryPage(),
+    ),
+  );
+}
+
 void main() {
+  setUp(() {
+    retriedSessions.clear();
+    deletedSessions.clear();
+  });
+
   group('HistoryPage', () {
-    Widget buildWithAnalytics(AnalyticsData analytics) {
-      return ProviderScope(
-        overrides: [
-          authProvider.overrideWith(_FakeAuthNotifier.new),
-          analyticsProvider.overrideWith((ref, userId) async => analytics),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.buildTheme(),
-          home: const HistoryPage(),
-        ),
-      );
-    }
-
-    testWidgets('Renders total savings and trip count',
-        (WidgetTester tester) async {
-      final analytics = AnalyticsData(
-        totalSavings: 450.75,
-        totalTrips: 12,
-        trips: [],
-        offlineQueueCount: 0,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
-      await tester.pumpAndSettle();
-
-      expect(find.text('450.75 ₽'), findsOneWidget);
-      expect(find.text('12 поездок'), findsOneWidget);
-      expect(find.text('Всего сбережено'), findsOneWidget);
-    });
-
-    testWidgets('Renders offline queue banner when items pending',
-        (WidgetTester tester) async {
-      final analytics = AnalyticsData(
-        totalSavings: 100.0,
-        totalTrips: 3,
-        trips: [],
-        offlineQueueCount: 2,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Ожидают синхронизации: 2'), findsOneWidget);
-      expect(find.byIcon(Icons.cloud_off), findsOneWidget);
-    });
-
-    testWidgets('Hides offline queue banner when no pending items',
-        (WidgetTester tester) async {
-      final analytics = AnalyticsData(
-        totalSavings: 200.0,
-        totalTrips: 5,
-        trips: [],
-        offlineQueueCount: 0,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Ожидают синхронизации: 0'), findsNothing);
-    });
-
-    testWidgets('Displays trip list with PENDING status items',
-        (WidgetTester tester) async {
+    testWidgets('merges server and local queue rows without duplicates', (
+      tester,
+    ) async {
       final trips = [
-        TripSummary(
-          id: 'trip_1',
-          savings: 50.0,
-          date: DateTime.now(),
-          durationSeconds: 1200,
-          distanceKm: 10.5,
-          harshStarts: 1,
-          harshBrakes: 2,
-          idleSeconds: 180,
-          bumpCount: 0,
-          smoothnessScore: 95.0,
+        HistoryTrip(
+          sessionId: 'server-1',
+          createdAt: DateTime(2026, 12, 14, 10),
+          savingsRub: 45.5,
+          distanceKm: 12.0,
+          durationSeconds: 1500,
+          smoothScore: 90,
+          syncStatus: 'SYNCED',
+        ),
+        HistoryTrip(
+          sessionId: 'pending-1',
+          createdAt: DateTime(2026, 12, 13, 9),
+          durationSeconds: 900,
           syncStatus: 'PENDING',
         ),
-        TripSummary(
-          id: 'trip_2',
-          savings: 65.0,
-          date: DateTime.now().subtract(const Duration(days: 1)),
-          durationSeconds: 900,
-          distanceKm: 7.2,
-          harshStarts: 0,
-          harshBrakes: 1,
-          idleSeconds: 60,
-          bumpCount: 1,
-          smoothnessScore: 88.0,
-          syncStatus: 'synced',
+        HistoryTrip(
+          sessionId: 'failed-1',
+          createdAt: DateTime(2026, 12, 12, 8),
+          durationSeconds: 600,
+          syncStatus: 'FAILED_PERMANENT',
+          lastError: 'Отправка сессии отклонена сервером: 422',
         ),
       ];
 
-      final analytics = AnalyticsData(
-        totalSavings: 115.0,
-        totalTrips: 2,
-        trips: trips,
-        offlineQueueCount: 1,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
+      await tester.pumpWidget(_build(trips: trips));
       await tester.pumpAndSettle();
 
-      // Both trips should render
-      expect(find.text('+50.00 ₽'), findsOneWidget);
-      expect(find.text('+65.00 ₽'), findsOneWidget);
-      expect(find.text('Подробнее'), findsWidgets);
+      // Server row renders its real savings; queue rows never invent one — a
+      // local trip the server has not calculated shows «нет данных».
+      expect(find.text('+45,5 ₽'), findsOneWidget);
+      // Summary card (no period figure) plus the two queue rows.
+      expect(find.text('нет данных'), findsNWidgets(3));
+
+      // Status badges carry the honest queue state.
+      expect(find.text('Ожидает отправки'), findsOneWidget);
+      expect(find.text('Ошибка отправки'), findsOneWidget);
+
+      // The Russian reason is surfaced on the failed row.
+      expect(
+        find.text('Отправка сессии отклонена сервером: 422'),
+        findsOneWidget,
+      );
+
+      // Both queue rows show the wired actions; the synced one does not.
+      expect(find.text('Повторить отправку'), findsNWidgets(2));
+      expect(find.text('Удалить'), findsNWidgets(2));
+      expect(find.text('Подробнее'), findsOneWidget);
     });
 
-    testWidgets('Trip detail modal shows stats and sync buttons',
-        (WidgetTester tester) async {
-      final trip = TripSummary(
-        id: 'trip_pending',
-        savings: 42.5,
-        date: DateTime.now(),
-        durationSeconds: 1800,
-        distanceKm: 15.0,
-        harshStarts: 1,
-        harshBrakes: 2,
-        idleSeconds: 300,
-        bumpCount: 3,
-        smoothnessScore: 82.0,
-        syncStatus: 'PENDING',
+    testWidgets('renders the real progress chart when points exist', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(trips: const [], progress: _progressWithPoints()),
       );
-
-      final analytics = AnalyticsData(
-        totalSavings: 42.5,
-        totalTrips: 1,
-        trips: [trip],
-        offlineQueueCount: 1,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
       await tester.pumpAndSettle();
 
-      // Tap on trip row to open detail modal
-      final tripRow = find.text('+42.50 ₽');
-      expect(tripRow, findsOneWidget);
-
-      // Tap "Подробнее" button
-      final detailButton = find.text('Подробнее').first;
-      await tester.tap(detailButton);
-      await tester.pumpAndSettle();
-
-      // Modal should show trip details
-      expect(find.text('Детали поездки'), findsOneWidget);
-      expect(find.text('Резкие старты'), findsOneWidget);
-      expect(find.text('Резкие торможения'), findsOneWidget);
-      expect(find.text('Удары'), findsOneWidget);
-      expect(find.text('Расстояние'), findsOneWidget);
-
-      // Should show retry/delete buttons for PENDING status
-      expect(find.text('Повторить синхронизацию'), findsOneWidget);
-      expect(find.text('Удалить'), findsOneWidget);
+      expect(find.byType(ProgressChartCard), findsOneWidget);
+      expect(find.byType(CustomPaint), findsWidgets);
+      expect(find.text('Динамика прогресса'), findsOneWidget);
+      expect(find.text('2026-12-09'), findsOneWidget);
+      expect(find.text('2026-12-15'), findsOneWidget);
+      expect(find.textContaining('Нет оценённых поездок'), findsNothing);
     });
 
-    testWidgets('Synced trips do not show retry/delete buttons',
-        (WidgetTester tester) async {
-      final trip = TripSummary(
-        id: 'trip_synced',
-        savings: 55.0,
-        date: DateTime.now(),
-        durationSeconds: 1500,
-        distanceKm: 12.0,
-        harshStarts: 0,
-        harshBrakes: 0,
-        idleSeconds: 100,
-        bumpCount: 0,
-        smoothnessScore: 100.0,
-        syncStatus: 'synced',
+    testWidgets('shows the Russian empty state when no point is scored', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          trips: const [],
+          progress: const ProgressSnapshot(
+            days: 7,
+            points: [
+              ProgressPoint(date: '2026-12-14', score: null),
+              ProgressPoint(date: '2026-12-15', score: null),
+            ],
+          ),
+        ),
       );
-
-      final analytics = AnalyticsData(
-        totalSavings: 55.0,
-        totalTrips: 1,
-        trips: [trip],
-        offlineQueueCount: 0,
-      );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
       await tester.pumpAndSettle();
 
-      final detailButton = find.text('Подробнее').first;
-      await tester.tap(detailButton);
-      await tester.pumpAndSettle();
-
-      // Should NOT show retry/delete buttons for synced trips
-      expect(find.text('Повторить синхронизацию'), findsNothing);
-      expect(find.text('Удалить'), findsNothing);
+      expect(
+        find.textContaining('Нет оценённых поездок за 7 дней'),
+        findsOneWidget,
+      );
     });
 
-    testWidgets('Empty trip list shows "Поездок пока нет" message',
-        (WidgetTester tester) async {
-      final analytics = AnalyticsData(
-        totalSavings: 0.0,
-        totalTrips: 0,
-        trips: [],
-        offlineQueueCount: 0,
+    testWidgets('7 / 30 day toggle moves both the summary and the chart', (
+      tester,
+    ) async {
+      final requested = <int>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            historyProvider.overrideWith(
+              (ref, userId) async => const HistoryLoad(trips: []),
+            ),
+            progressPointsProvider.overrideWith((ref, key) async {
+              requested.add(key.$2);
+              return ProgressSnapshot(
+                days: key.$2,
+                points: [
+                  ProgressPoint(date: '2026-12-14', score: 70),
+                  ProgressPoint(date: '2026-12-15', score: 80),
+                ],
+                sufficientData: true,
+              );
+            }),
+            analyticsPeriodProvider.overrideWith(
+              (ref, key) async => PeriodAnalytics(
+                summary: PeriodSummary(
+                  totalTrips: key.$2 == 7 ? 2 : 9,
+                  totalSavingsRub: key.$2 == 7 ? 10.0 : 99.0,
+                ),
+              ),
+            ),
+            retryQueuedTripOverride,
+            deleteQueuedTripOverride,
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const HistoryPage(),
+          ),
+        ),
       );
+      await tester.pumpAndSettle();
 
-      await tester.pumpWidget(buildWithAnalytics(analytics));
+      expect(requested, contains(7));
+      expect(find.text('за 7 дней'), findsOneWidget);
+      expect(find.text('2 поездок'), findsOneWidget);
+
+      await tester.tap(find.text('30 дней'));
+      await tester.pumpAndSettle();
+
+      expect(requested, contains(30));
+      expect(find.text('за 30 дней'), findsOneWidget);
+      expect(find.text('9 поездок'), findsOneWidget);
+    });
+
+    testWidgets('«Повторить отправку» retries exactly that session', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          trips: [
+            HistoryTrip(
+              sessionId: 'pending-1',
+              createdAt: DateTime(2026, 12, 13, 9),
+              durationSeconds: 900,
+              syncStatus: 'PENDING',
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Повторить отправку'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Повторить отправку'));
+      await tester.pumpAndSettle();
+
+      expect(retriedSessions, ['pending-1']);
+      expect(deletedSessions, isEmpty);
+    });
+
+    testWidgets('«Удалить» deletes exactly that session', (tester) async {
+      await tester.pumpWidget(
+        _build(
+          trips: [
+            HistoryTrip(
+              sessionId: 'failed-1',
+              createdAt: DateTime(2026, 12, 12, 8),
+              durationSeconds: 600,
+              syncStatus: 'FAILED_PERMANENT',
+              lastError: 'Сервер отклонил данные (422)',
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Удалить'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Удалить'));
+      await tester.pumpAndSettle();
+
+      expect(deletedSessions, ['failed-1']);
+      expect(retriedSessions, isEmpty);
+    });
+
+    testWidgets('empty history without an outage says «Поездок пока нет»', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_build(trips: const []));
       await tester.pumpAndSettle();
 
       expect(find.text('Поездок пока нет'), findsOneWidget);
     });
 
-    testWidgets('Time period toggle switches between 7 and 30 days',
-        (WidgetTester tester) async {
-      final analytics = AnalyticsData(
-        totalSavings: 100.0,
-        totalTrips: 2,
-        trips: [],
-        offlineQueueCount: 0,
+    testWidgets('a server outage still renders the local queue', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          serverError: 'История поездок недоступна: нет соединения',
+          trips: [
+            HistoryTrip(
+              sessionId: 'pending-1',
+              createdAt: DateTime(2026, 12, 13, 9),
+              durationSeconds: 900,
+              syncStatus: 'PENDING',
+            ),
+          ],
+        ),
       );
-
-      await tester.pumpWidget(buildWithAnalytics(analytics));
       await tester.pumpAndSettle();
 
-      // Find toggle buttons
-      final button7Days = find.text('7 дней');
-      final button30Days = find.text('30 дней');
-
-      expect(button7Days, findsOneWidget);
-      expect(button30Days, findsOneWidget);
-
-      // Verify initial state
-      expect(
-          find.ancestor(
-              of: button7Days,
-              matching: find.byWidgetPredicate((w) =>
-                  w is Container &&
-                  w.decoration is BoxDecoration &&
-                  (w.decoration as BoxDecoration).color == AppTheme.colorAccentLime)),
-          findsOneWidget);
+      expect(find.text('Ожидает отправки'), findsOneWidget);
+      expect(find.text('Ожидают синхронизации: 1'), findsOneWidget);
     });
   });
 }
 
+/// Overrides for the two queue side effects, kept at the bottom so the widget
+/// tests read as data first.
+final retryQueuedTripOverride = retryQueuedTripProvider.overrideWith((ref) {
+  return (WidgetRef _, String sessionId) async {
+    retriedSessions.add(sessionId);
+  };
+});
+
+final deleteQueuedTripOverride = deleteQueuedTripProvider.overrideWith((ref) {
+  return (WidgetRef _, String sessionId) async {
+    deletedSessions.add(sessionId);
+  };
+});

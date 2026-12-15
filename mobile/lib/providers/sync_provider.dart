@@ -7,7 +7,9 @@ import '../data/datasources/local/app_database.dart';
 import '../data/services/offline_sync_engine.dart';
 import '../data/datasources/remote/recordings_api.dart';
 import '../providers/dashboard_provider.dart';
+import 'analytics_provider.dart';
 import 'auth_provider.dart';
+import 'recovery_provider.dart';
 
 /// The one owner-scoped sync engine.
 ///
@@ -106,6 +108,19 @@ Future<OfflineSyncEngine?> readSyncEngine(dynamic ref) async {
   }
 }
 
+/// Shape of the two queue actions the history screen exposes.
+typedef QueuedTripAction = Future<void> Function(WidgetRef ref, String sessionId);
+
+/// Injectable handles so widget tests can assert the exact session each button
+/// targets without opening a database or starting the sync engine.
+final retryQueuedTripProvider = Provider<QueuedTripAction>(
+  (ref) => retryQueuedTrip,
+);
+
+final deleteQueuedTripProvider = Provider<QueuedTripAction>(
+  (ref) => deleteQueuedTrip,
+);
+
 /// Delete a trip from the local queue
 Future<void> deleteQueuedTrip(WidgetRef ref, String sessionId) async {
   final db = await ref.read(appDatabaseProvider.future);
@@ -116,9 +131,49 @@ Future<void> deleteQueuedTrip(WidgetRef ref, String sessionId) async {
 }
 
 /// Re-arm and sync only the given trip.
+///
+/// Also refreshes the history and dashboard views: a successful retry turns a
+/// local `PENDING` row into a server-synced trip with a real result.
 Future<void> retryQueuedTrip(WidgetRef ref, String sessionId) async {
   final engine = await readSyncEngine(ref);
   await engine?.retryTrip(sessionId);
   refreshSyncQueueRef(ref);
+  ref.invalidate(localTripProvider(sessionId));
+  final userId = ref.read(authProvider).asData?.value?.userId;
+  if (userId != null) {
+    ref.invalidate(historyProvider);
+    ref.invalidate(dashboardSnapshotProvider(userId));
+    ref.invalidate(dashboardProvider(userId));
+  }
+}
+
+/// One non-blocking drain attempt for a single queued trip.
+///
+/// `TripSummaryPage` calls this when the trip it opened is still `PENDING`: an
+/// online trip then transitions to its real server result in place, without
+/// the user leaving the screen. Returns `true` when the trip reached `SYNCED`.
+Future<bool> attemptSyncForTrip(WidgetRef ref, String sessionId) async {
+  final engine = await readSyncEngine(ref);
+  if (engine == null) return false;
+  try {
+    await engine.retryTrip(sessionId);
+  } catch (_) {
+    // A failed attempt leaves the row exactly as it was; the page keeps
+    // showing the honest pending state.
+  }
+  refreshSyncQueueRef(ref);
+  ref.invalidate(localTripProvider(sessionId));
+  final db = await ref.read(appDatabaseProvider.future);
+  final userId = ref.read(authProvider).asData?.value?.userId;
+  final row = userId == null
+      ? null
+      : await db.getPendingTrip(sessionId, userId: userId);
+  final synced = row?.status == 'SYNCED';
+  if (synced && userId != null) {
+    ref.invalidate(historyProvider);
+    ref.invalidate(dashboardSnapshotProvider(userId));
+    ref.invalidate(dashboardProvider(userId));
+  }
+  return synced;
 }
 
