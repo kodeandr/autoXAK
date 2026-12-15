@@ -798,7 +798,10 @@ void main() {
       await legacy.insert('active_trip_chunks', activeChunk);
       await legacy.insert('pending_trips', pendingV1);
       await legacy.insert('pending_chunks', pendingChunk);
-      await legacy.insert('recording_vehicles', vehicle.toMap());
+      // A v1 row predates the local-only display columns.
+      await legacy.insert('recording_vehicles', vehicle.toMap()
+        ..remove('display_name')
+        ..remove('fuel_consumption_l_100km'));
       expect(await legacy.getVersion(), 1);
       for (final table in ['active_trip', 'pending_trips']) {
         final columns = await legacy.rawQuery('PRAGMA table_info($table)');
@@ -817,7 +820,7 @@ void main() {
       final opened = await AppDatabase.open(customDbPath: path);
       migrated = opened;
       final sqlite = await opened.db;
-      expect(await sqlite.getVersion(), 2);
+      expect(await sqlite.getVersion(), 3);
       for (final table in ['active_trip', 'pending_trips']) {
         final columns = await sqlite.rawQuery('PRAGMA table_info($table)');
         expect(
@@ -878,7 +881,20 @@ void main() {
       );
       expect(
         (await opened.getVehicleProfile(_alice))!.toMap(),
-        vehicle.toMap(),
+        {...vehicle.toMap(), 'display_name': null, 'fuel_consumption_l_100km': null},
+      );
+      final vehicleColumns = await sqlite.rawQuery(
+        'PRAGMA table_info(recording_vehicles)',
+      );
+      expect(
+        vehicleColumns.singleWhere((c) => c['name'] == 'display_name')['type'],
+        'TEXT',
+      );
+      expect(
+        vehicleColumns.singleWhere(
+          (c) => c['name'] == 'fuel_consumption_l_100km',
+        )['type'],
+        'REAL',
       );
 
       // Migrated columns must be usable, not merely present in PRAGMA output.

@@ -18,8 +18,8 @@ final secureStorageProvider = Provider((ref) {
 /// Callback invoked when a protected endpoint answers `401`.
 typedef AuthUnauthorizedCallback = void Function(int? statusCode);
 
-/// Hook for the `401` case — Stage C2 overrides this to pause the offline sync
-/// queue so local trips are kept until the owner signs in again.
+/// Hook for the `401` case — the offline sync engine listens here so local
+/// trips are kept (status `PENDING`) until the owner signs in again.
 final authUnauthorizedHandlerProvider = Provider<AuthUnauthorizedCallback>((
   ref,
 ) {

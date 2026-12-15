@@ -128,6 +128,9 @@ void main() {
             sensorBridgeProvider.overrideWithValue(bridge),
             recordingWakeLockProvider.overrideWithValue(_WakeLock()),
             recordingClockProvider.overrideWithValue(() => 1700000001000),
+            // This test asserts auth/persistence ordering, not the upload:
+            // the post-stop drain hook must not reach the network here.
+            tripCommittedSyncProvider.overrideWithValue((ref) async {}),
           ],
         );
         addTearDown(() async {

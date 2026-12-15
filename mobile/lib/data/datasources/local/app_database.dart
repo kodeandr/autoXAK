@@ -272,6 +272,8 @@ class RecordingVehicleRow {
   final double? massKg;
   final double? displacementL;
   final int? turbo; // 0=false, 1=true, null=unknown
+  final String? displayName; // local UI only, never sent on the v2 wire
+  final double? fuelConsumptionL100Km; // local UI only, never sent on v2
   final int createdAt;
   final int updatedAt;
 
@@ -286,6 +288,8 @@ class RecordingVehicleRow {
     this.massKg,
     this.displacementL,
     this.turbo,
+    this.displayName,
+    this.fuelConsumptionL100Km,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -302,6 +306,9 @@ class RecordingVehicleRow {
         massKg: (m['mass_kg'] as num?)?.toDouble(),
         displacementL: (m['displacement_l'] as num?)?.toDouble(),
         turbo: m['turbo'] as int?,
+        displayName: m['display_name'] as String?,
+        fuelConsumptionL100Km:
+            (m['fuel_consumption_l_100km'] as num?)?.toDouble(),
         createdAt: m['created_at'] as int,
         updatedAt: m['updated_at'] as int,
       );
@@ -317,9 +324,33 @@ class RecordingVehicleRow {
     'mass_kg': massKg,
     'displacement_l': displacementL,
     'turbo': turbo,
+    'display_name': displayName,
+    'fuel_consumption_l_100km': fuelConsumptionL100Km,
     'created_at': createdAt,
     'updated_at': updatedAt,
   };
+
+  /// The v2 wire profile: exactly the fields of `app.schemas.recordings.VehicleProfile`,
+  /// whose model forbids extras. `display_name` and `fuel_consumption_l_100km`
+  /// are local-UI columns and must never appear here.
+  Map<String, dynamic> toWireProfile() {
+    const allowedFuelTypes = {'gasoline', 'diesel', 'unknown'};
+    final fuel = allowedFuelTypes.contains(fuelType) ? fuelType! : 'unknown';
+    return {
+      'vehicle_id': vehicleId,
+      if (make != null && make!.isNotEmpty) 'make': make,
+      if (model != null && model!.isNotEmpty) 'model': model,
+      if (year != null && year! >= 1900 && year! <= 2100) 'year': year,
+      if (transmission != null && transmission!.isNotEmpty)
+        'transmission': transmission,
+      'fuel_type': fuel,
+      if (massKg != null && massKg! >= 200 && massKg! <= 10000)
+        'mass_kg': massKg,
+      if (displacementL != null && displacementL! >= 0.3 && displacementL! <= 12)
+        'displacement_l': displacementL,
+      if (turbo != null) 'turbo': turbo == 1,
+    };
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -328,7 +359,7 @@ class RecordingVehicleRow {
 
 class AppDatabase {
   static const _dbName = 'autoXAK_recording.db';
-  static const _schemaVersion = 2;
+  static const _schemaVersion = 3;
 
   final String? _customDbPath;
   Future<Database>? _opening;
@@ -449,6 +480,8 @@ class AppDatabase {
         mass_kg REAL,
         displacement_l REAL,
         turbo INTEGER,
+        display_name TEXT,
+        fuel_consumption_l_100km REAL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -465,6 +498,16 @@ class AppDatabase {
         await db.execute('ALTER TABLE $table ADD COLUMN vehicle_snapshot TEXT');
       }
       await _createIndexes(db);
+    }
+    if (oldVersion < 3) {
+      // Local display-only columns (Stage C3 UI). The v2 wire profile stays
+      // limited to VehicleProfile fields via RecordingVehicleRow.toWireProfile.
+      await db.execute(
+        'ALTER TABLE recording_vehicles ADD COLUMN display_name TEXT',
+      );
+      await db.execute(
+        'ALTER TABLE recording_vehicles ADD COLUMN fuel_consumption_l_100km REAL',
+      );
     }
   }
 
@@ -639,8 +682,36 @@ class AppDatabase {
     whereArgs: [sessionId, userId],
   );
 
-  Future<void> insertPendingTrip(PendingTripRow row) async =>
-      (await db).insert('pending_trips', row.toMap());
+  /// Insert a queued trip, or take over an existing row for the same owner.
+  ///
+  /// Only a row left `SYNCED`/`FAILED_PERMANENT` is replaced: a recovered trip
+  /// keeps a stable session id, and re-finalizing it through recovery must not
+  /// fail on the primary key. A `PENDING` row is never overwritten.
+  Future<void> insertPendingTrip(PendingTripRow row) async {
+    await (await db).transaction((txn) async {
+      final existing = await txn.query(
+        'pending_trips',
+        columns: ['user_id', 'status'],
+        where: 'session_id = ?',
+        whereArgs: [row.sessionId],
+      );
+      if (existing.isNotEmpty &&
+          existing.first['user_id'] == row.userId &&
+          existing.first['status'] != 'PENDING') {
+        await txn.delete(
+          'pending_chunks',
+          where: 'session_id = ?',
+          whereArgs: [row.sessionId],
+        );
+        await txn.delete(
+          'pending_trips',
+          where: 'session_id = ?',
+          whereArgs: [row.sessionId],
+        );
+      }
+      await txn.insert('pending_trips', row.toMap());
+    });
+  }
 
   Future<List<PendingTripRow>> getPendingTrips(
     String userId, {
@@ -755,6 +826,52 @@ class AppDatabase {
     return rows.map(PendingChunkRow.fromMap).toList();
   }
 
+  /// Keyset-paginated chunk reader: never materializes a whole trip's chunks.
+  ///
+  /// Each call returns at most [batchSize] rows with `sequence > startAfter`,
+  /// ordered by sequence. Pass the last returned sequence back in to continue.
+  Future<List<PendingChunkRow>> iteratePendingChunks(
+    String sessionId, {
+    required String userId,
+    int startAfter = -1,
+    int batchSize = 50,
+  }) async {
+    if (batchSize < 1) throw ArgumentError.value(batchSize, 'batchSize');
+    final rows = await (await db).query(
+      'pending_chunks',
+      where: '$_pendingChunksWhere AND sequence > ?',
+      whereArgs: [sessionId, userId, startAfter],
+      orderBy: 'sequence ASC',
+      limit: batchSize,
+    );
+    return rows.map(PendingChunkRow.fromMap).toList();
+  }
+
+  /// Total pending chunk count, without decoding any payload.
+  Future<int> countPendingChunksForTrip(
+    String sessionId, {
+    required String userId,
+  }) async {
+    final rows = await (await db).rawQuery(
+      'SELECT COUNT(*) AS c FROM pending_chunks WHERE $_pendingChunksWhere',
+      [sessionId, userId],
+    );
+    return rows.first['c'] as int;
+  }
+
+  /// Highest chunk sequence (or -1 when empty) without decoding any payload.
+  Future<int> maxPendingChunkSequence(
+    String sessionId, {
+    required String userId,
+  }) async {
+    final rows = await (await db).rawQuery(
+      'SELECT MAX(sequence) AS s FROM pending_chunks WHERE $_pendingChunksWhere',
+      [sessionId, userId],
+    );
+    final value = rows.first['s'];
+    return value == null ? -1 : value as int;
+  }
+
   Future<void> updatePendingChunkStatus(
     String sessionId,
     int sequence,
@@ -765,6 +882,19 @@ class AppDatabase {
     {'status': status},
     where: '$_pendingChunksWhere AND sequence = ?',
     whereArgs: [sessionId, userId, sequence],
+  );
+
+  /// Reset acknowledged chunks so a reconciliation re-uploads them.
+  Future<int> resetPendingChunkStatuses(
+    String sessionId, {
+    required String userId,
+    String from = 'ACKNOWLEDGED',
+    String to = 'PENDING',
+  }) async => (await db).update(
+    'pending_chunks',
+    {'status': to},
+    where: '$_pendingChunksWhere AND status = ?',
+    whereArgs: [sessionId, userId, from],
   );
 
   Future<void> deletePendingChunksForTrip(
@@ -812,7 +942,12 @@ class AppDatabase {
         startedAtMs: active.startedAtMs,
         endedAtMs: endedAtMs ?? lastTs ?? active.createdAt + 1000,
         createdAt: DateTime.now().millisecondsSinceEpoch,
-        endReason: endReason,
+        // The backend accepts only user | interrupted | duration_limit.
+        endReason: const {'user', 'interrupted', 'duration_limit'}.contains(
+          endReason,
+        )
+            ? endReason
+            : 'user',
         status: 'PENDING',
         uploadAttempts: 0,
         telemetryStream: legacy.isEmpty ? null : jsonEncode(legacy),

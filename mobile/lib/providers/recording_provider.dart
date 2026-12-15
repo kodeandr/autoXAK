@@ -10,11 +10,13 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../data/datasources/local/app_database.dart';
 import '../data/repositories_impl/sensor_repository.dart';
+import '../data/services/chunk_stream_builder.dart';
 import '../data/services/telemetry_buffer.dart';
 import '../domain/models/sensor_reading.dart';
 import '../env.dart';
 import '../infrastructure/native/sensor_bridge.dart';
 import 'database_provider.dart';
+import 'sync_provider.dart';
 
 class TripMetrics {
   final int elapsedSeconds;
@@ -79,6 +81,21 @@ final recordingSessionProvider =
     NotifierProvider<RecordingSessionController, RecordingState>(
       RecordingSessionController.new,
     );
+
+/// Injected so a recording test without sync providers stays offline-only.
+typedef TripCommittedSync = Future<void> Function(Ref ref);
+
+final tripCommittedSyncProvider = Provider<TripCommittedSync>((ref) {
+  return (ref) async {
+    final engine = await ref.read(offlineSyncEngineProvider.future);
+    await engine?.sync();
+  };
+});
+
+/// Fire the post-commit upload attempt without waiting for it.
+Future<void> syncAfterTripCommit(Ref ref) async {
+  await ref.read(tripCommittedSyncProvider)(ref);
+}
 
 class RecordingSessionController extends Notifier<RecordingState> {
   SensorRepository? _repository;
@@ -165,7 +182,15 @@ class RecordingSessionController extends Notifier<RecordingState> {
       }
       trip = persisted;
     } else {
+      // Freeze a schema-valid VehicleProfile at start time. It travels
+      // active_trip → pending_trips → PUT /v2/vehicle & POST /v2/trips, so the
+      // wire never receives `{}` or local-only UI columns.
       final vehicle = await database.getVehicleProfile(userId);
+      final snapshot = ChunkStreamBuilder.vehicleSnapshotFor(
+        vehicle,
+        carId: carId,
+        owner: userId,
+      );
       trip = ActiveTripRow(
         sessionId: const Uuid().v4(),
         userId: userId,
@@ -179,7 +204,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
         liveHarshBrakes: 0,
         liveBumpsCount: 0,
         createdAt: now,
-        vehicleSnapshot: vehicle == null ? null : jsonEncode(vehicle.toMap()),
+        vehicleSnapshot: jsonEncode(snapshot),
       );
       await database.insertActiveTrip(trip);
     }
@@ -388,6 +413,13 @@ class RecordingSessionController extends Notifier<RecordingState> {
       _repository?.dispose();
       _repository = null;
       state = const RecordingState();
+      // The trip is now durable in pending_trips: try to upload it right away
+      // (non-blocking; the engine keeps the queue if the network is down).
+      unawaited(
+        syncAfterTripCommit(ref).catchError((Object error) {
+          debugPrint('Immediate sync skipped: $error');
+        }),
+      );
       return id;
     } catch (error) {
       state = RecordingState(
