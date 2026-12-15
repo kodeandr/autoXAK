@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../domain/models/dashboard_data.dart';
 import '../data/datasources/local/app_database.dart';
 import '../data/datasources/remote/profile_api.dart';
-import '../data/datasources/remote/dio_client.dart';
 import '../providers/auth_provider.dart';
 import 'database_provider.dart';
 export 'database_provider.dart';
@@ -93,13 +92,11 @@ final dashboardRepositoryProvider = FutureProvider<DashboardRepository>((
   ref,
 ) async {
   final db = await ref.watch(appDatabaseProvider.future);
-  final authState = ref.watch(authProvider);
-  final token = authState.maybeWhen(
-    data: (session) => session?.token,
-    orElse: () => null,
-  );
-  final dio = createAuthenticatedDioClient(token);
-  final profileApi = ProfileApi(dio);
+  // Rebuilds on login/logout; the Bearer token itself is injected per request
+  // by the shared Dio client, so an expired session cannot be baked in here.
+  final userId = ref.watch(authProvider.select((s) => s.asData?.value?.userId));
+  final profileApi =
+      userId == null ? null : ProfileApi(ref.watch(dioClientProvider));
   return DashboardRepository(db, profileApi: profileApi);
 });
 

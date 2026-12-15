@@ -1,13 +1,41 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart';
 import '../../../env.dart';
 
-/// Create a Dio HTTP client with auth interceptor
+/// Loads the active Bearer token right before every request.
+typedef AuthTokenLoader = Future<String?> Function();
+
+/// Invoked when a protected endpoint answers `401`.
+typedef UnauthorizedHandler = FutureOr<void> Function(int? statusCode);
+
+/// Create a Dio HTTP client with a session-aware auth interceptor.
+///
+/// The token is *not* captured at construction time: [loadAuthToken] is called
+/// for each request, so a login/logout is picked up without rebuilding the Dio
+/// instance (which would recreate every API client that depends on it).
 class DioClientFactory {
+  /// Endpoints that must never receive a stale stored token. `login` and
+  /// `register` still pass a guest token explicitly via `Options.headers`
+  /// when merging a guest session — that explicit header always wins.
+  static const List<String> publicPaths = [
+    '/api/v1/auth/guest',
+    '/api/v1/auth/login',
+    '/api/v1/auth/register',
+    '/api/v1/auth/yandex',
+  ];
+
+  static bool isPublicPath(String path) {
+    for (final publicPath in publicPaths) {
+      if (path == publicPath || path.startsWith('$publicPath/')) return true;
+    }
+    return false;
+  }
+
   static Dio create({
     required String baseUrl,
-    String? Function()? getAuthToken,
-    VoidCallback? onUnauthorized,
+    AuthTokenLoader? loadAuthToken,
+    UnauthorizedHandler? onUnauthorized,
   }) {
     final dio = Dio(
       BaseOptions(
@@ -20,19 +48,26 @@ class DioClientFactory {
       ),
     );
 
-    // Auth interceptor
     dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final token = getAuthToken?.call();
-          if (token != null) {
-            options.headers['Authorization'] = 'Bearer $token';
+          final path = options.uri.path;
+          final hasExplicitAuth = options.headers.containsKey('Authorization');
+          if (!hasExplicitAuth && !isPublicPath(path) && loadAuthToken != null) {
+            final token = await loadAuthToken();
+            if (token != null && token.isNotEmpty) {
+              options.headers['Authorization'] = 'Bearer $token';
+            }
           }
           return handler.next(options);
         },
-        onError: (error, handler) {
-          if (error.response?.statusCode == 401) {
-            onUnauthorized?.call();
+        onError: (error, handler) async {
+          final status = error.response?.statusCode;
+          // A 401 from /login means "wrong password", not "session expired".
+          if (status == 401 &&
+              onUnauthorized != null &&
+              !isPublicPath(error.requestOptions.uri.path)) {
+            await onUnauthorized(status);
           }
           return handler.next(error);
         },
@@ -43,10 +78,13 @@ class DioClientFactory {
   }
 }
 
-/// Create a configured Dio client for autoXAK backend
+/// Create a client that always sends a fixed token.
+///
+/// Prefer [DioClientFactory.create] with a dynamic loader for anything that
+/// outlives a single request.
 Dio createAuthenticatedDioClient(String? authToken) {
   return DioClientFactory.create(
     baseUrl: AppEnvironment.backendUrl,
-    getAuthToken: () => authToken,
+    loadAuthToken: () async => authToken,
   );
 }

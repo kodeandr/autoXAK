@@ -1,5 +1,6 @@
 import 'recording_provider.dart';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/datasources/local/secure_storage.dart';
@@ -7,15 +8,34 @@ import '../data/datasources/remote/auth_api.dart';
 import '../data/datasources/remote/dio_client.dart';
 import '../data/repositories_impl/auth_repository_impl.dart';
 import '../domain/models/auth_session.dart';
+import '../env.dart';
 
 /// Secure storage provider
 final secureStorageProvider = Provider((ref) {
   return SecureStorage();
 });
 
-/// Dio client provider (authenticated)
-final dioClientProvider = Provider((ref) {
-  return createAuthenticatedDioClient(null);
+/// Callback invoked when a protected endpoint answers `401`.
+typedef AuthUnauthorizedCallback = void Function(int? statusCode);
+
+/// Hook for the `401` case — Stage C2 overrides this to pause the offline sync
+/// queue so local trips are kept until the owner signs in again.
+final authUnauthorizedHandlerProvider = Provider<AuthUnauthorizedCallback>((
+  ref,
+) {
+  return (statusCode) {};
+});
+
+/// Dio client provider — the Bearer token is read from [SecureStorage] on every
+/// request, so login/logout/guest-merge take effect without rebuilding Dio.
+final dioClientProvider = Provider<Dio>((ref) {
+  final storage = ref.watch(secureStorageProvider);
+  return DioClientFactory.create(
+    baseUrl: AppEnvironment.backendUrl,
+    loadAuthToken: storage.getToken,
+    onUnauthorized: (statusCode) =>
+        ref.read(authUnauthorizedHandlerProvider)(statusCode),
+  );
 });
 
 /// Auth API provider
@@ -50,44 +70,60 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
       state = AsyncValue.data(session);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      rethrow;
     }
   }
 
-  /// Register with credentials
+  /// Register with credentials, merging the guest session if one is active.
+  ///
+  /// The guest session is captured *before* switching to `loading`, because a
+  /// loading state no longer carries the previous data. It is rethrown so the
+  /// auth screen can show the typed [AuthException] instead of a generic error.
   Future<void> register({
     required String login,
     required String password,
   }) async {
-    final currentSession = state.asData?.value;
+    final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
       final session = await _authRepository.register(
         login: login,
         password: password,
-        guestSession: currentSession?.isGuest == true ? currentSession : null,
+        guestSession: guestSession,
       );
       state = AsyncValue.data(session);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      rethrow;
     }
   }
 
-  /// Login with credentials
+  /// Login with credentials, merging the guest session if one is active.
   Future<void> login({required String login, required String password}) async {
-    final currentSession = state.asData?.value;
+    final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
       final session = await _authRepository.login(
         login: login,
         password: password,
-        guestSession: currentSession?.isGuest == true ? currentSession : null,
+        guestSession: guestSession,
       );
       state = AsyncValue.data(session);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
+      rethrow;
     }
+  }
+
+  /// The guest session to merge, if the current owner is a guest.
+  AuthSession? _activeGuestSession() {
+    final current = state.asData?.value;
+    if (current == null || !current.isGuest) return null;
+    // The backend rejects a merge without both the id and a valid Bearer token.
+    if (current.userId.isEmpty || current.token.isEmpty) return null;
+    return current;
   }
 
   /// Logout

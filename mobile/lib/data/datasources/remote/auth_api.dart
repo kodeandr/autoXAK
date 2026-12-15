@@ -1,7 +1,11 @@
 import 'package:dio/dio.dart';
+import '../../../domain/models/auth_exception.dart';
 import '../../models/auth_dto.dart';
 
-/// Auth API client for /api/v1/auth/* endpoints
+/// Auth API client for /api/v1/auth/* endpoints.
+///
+/// Every failure surfaces as [AuthException] so callers never have to inspect
+/// raw `DioException` strings to know what went wrong.
 class AuthApi {
   final Dio dio;
 
@@ -22,38 +26,27 @@ class AuthApi {
       );
       return AuthTokenResponse.fromJson(response.data);
     } on DioException catch (e) {
-      _handleDioError(e);
-      rethrow;
+      throw _mapError(e);
     }
   }
 
   /// POST /api/v1/auth/register
+  ///
+  /// When [guestToken] is given it is sent explicitly as the Bearer credential
+  /// so the backend can prove the guest session (`_guest_proof`) before merging.
   Future<AuthTokenResponse> register({
     required String login,
     required String password,
     String? guestToken,
     String? guestId,
   }) async {
-    try {
-      final options = Options(
-        headers: guestToken != null
-            ? {'Authorization': 'Bearer $guestToken'}
-            : null,
-      );
-      final response = await dio.post(
-        '/api/v1/auth/register',
-        data: CredentialsRequest(
-          login: login,
-          password: password,
-          guestId: guestId,
-        ).toJson(),
-        options: options,
-      );
-      return AuthTokenResponse.fromJson(response.data);
-    } on DioException catch (e) {
-      _handleDioError(e);
-      rethrow;
-    }
+    return _submitCredentials(
+      path: '/api/v1/auth/register',
+      login: login,
+      password: password,
+      guestToken: guestToken,
+      guestId: guestId,
+    );
   }
 
   /// POST /api/v1/auth/login
@@ -63,25 +56,39 @@ class AuthApi {
     String? guestToken,
     String? guestId,
   }) async {
+    return _submitCredentials(
+      path: '/api/v1/auth/login',
+      login: login,
+      password: password,
+      guestToken: guestToken,
+      guestId: guestId,
+    );
+  }
+
+  Future<AuthTokenResponse> _submitCredentials({
+    required String path,
+    required String login,
+    required String password,
+    String? guestToken,
+    String? guestId,
+  }) async {
     try {
-      final options = Options(
-        headers: guestToken != null
-            ? {'Authorization': 'Bearer $guestToken'}
-            : null,
-      );
       final response = await dio.post(
-        '/api/v1/auth/login',
+        path,
         data: CredentialsRequest(
           login: login,
           password: password,
           guestId: guestId,
         ).toJson(),
-        options: options,
+        options: Options(
+          headers: guestToken != null
+              ? {'Authorization': 'Bearer $guestToken'}
+              : null,
+        ),
       );
       return AuthTokenResponse.fromJson(response.data);
     } on DioException catch (e) {
-      _handleDioError(e);
-      rethrow;
+      throw _mapError(e);
     }
   }
 
@@ -91,15 +98,9 @@ class AuthApi {
       final response = await dio.get('/api/v1/auth/me');
       return AuthTokenResponse.fromJson(response.data);
     } on DioException catch (e) {
-      _handleDioError(e);
-      rethrow;
+      throw _mapError(e);
     }
   }
 
-  void _handleDioError(DioException e) {
-    // Log or handle specific error codes as needed
-    // 429 = rate limit (brute-force lockout) — Retry-After in headers
-    // 401 = unauthorized
-    // 400/409/422 = validation error
-  }
+  AuthException _mapError(DioException e) => AuthException.fromDio(e);
 }

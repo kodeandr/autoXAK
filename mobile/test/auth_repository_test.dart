@@ -5,6 +5,7 @@ import 'package:mobile/data/datasources/local/secure_storage.dart';
 import 'package:mobile/data/datasources/remote/auth_api.dart';
 import 'package:mobile/data/models/auth_dto.dart';
 import 'package:mobile/data/repositories_impl/auth_repository_impl.dart';
+import 'package:mobile/domain/models/auth_exception.dart';
 import 'package:mobile/domain/models/auth_session.dart';
 
 class MockAuthApi extends Mock implements AuthApi {}
@@ -40,6 +41,10 @@ void main() {
           .thenAnswer((_) async => {});
       when(() => mockStorage.saveIsGuest(any()))
           .thenAnswer((_) async => {});
+      when(() => mockStorage.saveName(any()))
+          .thenAnswer((_) async => {});
+      when(() => mockStorage.saveCarId(any()))
+          .thenAnswer((_) async => {});
 
       // Act
       final session = await authRepository.continueAsGuest();
@@ -74,6 +79,10 @@ void main() {
       when(() => mockStorage.saveUserId(any()))
           .thenAnswer((_) async => {});
       when(() => mockStorage.saveIsGuest(any()))
+          .thenAnswer((_) async => {});
+      when(() => mockStorage.saveName(any()))
+          .thenAnswer((_) async => {});
+      when(() => mockStorage.saveCarId(any()))
           .thenAnswer((_) async => {});
 
       // Act
@@ -119,6 +128,10 @@ void main() {
           .thenAnswer((_) async => {});
       when(() => mockStorage.saveIsGuest(any()))
           .thenAnswer((_) async => {});
+      when(() => mockStorage.saveName(any()))
+          .thenAnswer((_) async => {});
+      when(() => mockStorage.saveCarId(any()))
+          .thenAnswer((_) async => {});
 
       // Act
       final session = await authRepository.register(
@@ -134,12 +147,17 @@ void main() {
     });
 
     test('getCurrentSession loads from storage if not in memory', () async {
-      // Arrange
+      // Arrange — offline startup: /me is unreachable, the saved profile is used.
       when(() => mockStorage.getToken())
           .thenAnswer((_) async => 'stored_token');
       when(() => mockStorage.getUserId())
           .thenAnswer((_) async => 'stored_user_id');
       when(() => mockStorage.getIsGuest()).thenAnswer((_) async => false);
+      when(() => mockStorage.getName()).thenAnswer((_) async => 'Иван');
+      when(() => mockStorage.getCarId()).thenAnswer((_) async => 'jolion_2021');
+      when(() => mockApi.getMe()).thenThrow(
+        const AuthException(statusCode: 401, message: 'expired'),
+      );
 
       // Act
       final session = await authRepository.getCurrentSession();
@@ -148,7 +166,16 @@ void main() {
       expect(session, isNotNull);
       expect(session!.token, 'stored_token');
       expect(session.userId, 'stored_user_id');
+      expect(session.name, 'Иван');
+      expect(session.carId, 'jolion_2021');
       expect(session.isGuest, false);
+    });
+
+    test('getCurrentSession returns null when nothing is stored', () async {
+      when(() => mockStorage.getToken()).thenAnswer((_) async => null);
+      when(() => mockStorage.getUserId()).thenAnswer((_) async => null);
+
+      expect(await authRepository.getCurrentSession(), isNull);
     });
 
     test('logout clears session and storage', () async {
@@ -158,6 +185,11 @@ void main() {
       when(() => mockStorage.getUserId())
           .thenAnswer((_) async => 'user123');
       when(() => mockStorage.getIsGuest()).thenAnswer((_) async => false);
+      when(() => mockStorage.getName()).thenAnswer((_) async => 'Иван');
+      when(() => mockStorage.getCarId()).thenAnswer((_) async => 'car');
+      when(() => mockApi.getMe()).thenThrow(
+        const AuthException(statusCode: 401, message: 'expired'),
+      );
       when(() => mockStorage.clear()).thenAnswer((_) async {});
 
       // Load a session into memory
@@ -177,69 +209,67 @@ void main() {
     });
   });
 
-  group('AuthRepository - Brute-force Lockout', () {
-    test('parseLockoutDuration extracts Retry-After header from 429 response', () {
-      // Arrange
-      final mockResponse = Response(
+  group('AuthException - Brute-force Lockout', () {
+    DioException responseWith(int status, {String? retryAfter, dynamic body}) {
+      final response = Response(
         requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        statusCode: 429,
+        statusCode: status,
         statusMessage: 'Too Many Requests',
+        data: body,
       );
-      mockResponse.headers.set('Retry-After', '300');
-
-      final dioException = DioException(
+      if (retryAfter != null) response.headers.set('Retry-After', retryAfter);
+      return DioException(
         requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        response: mockResponse,
+        response: response,
         type: DioExceptionType.badResponse,
       );
+    }
 
-      // Act
-      final lockoutDuration = AuthRepository.parseLockoutDuration(dioException);
+    test('parses Retry-After from a 429 response', () {
+      final e = AuthException.fromDio(responseWith(429, retryAfter: '300'));
 
-      // Assert
-      expect(lockoutDuration, isNotNull);
-      expect(lockoutDuration!.inSeconds, 300);
+      expect(e.statusCode, 429);
+      expect(e.isRateLimited, isTrue);
+      expect(e.retryAfterSeconds, 300);
     });
 
-    test('parseLockoutDuration returns null for non-429 responses', () {
-      // Arrange
-      final mockResponse = Response(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        statusCode: 401,
-      );
-
-      final dioException = DioException(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        response: mockResponse,
-        type: DioExceptionType.badResponse,
-      );
-
-      // Act
-      final lockoutDuration = AuthRepository.parseLockoutDuration(dioException);
-
-      // Assert
-      expect(lockoutDuration, isNull);
+    test('uses the exact value the backend sent, not a fixed countdown', () {
+      final e = AuthException.fromDio(responseWith(429, retryAfter: '17'));
+      expect(e.retryAfterSeconds, 17);
     });
 
-    test('parseLockoutDuration returns 5 min fallback when Retry-After is missing', () {
-      // Arrange
-      final mockResponse = Response(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        statusCode: 429,
+    test('leaves retryAfterSeconds null for non-429 responses', () {
+      final e = AuthException.fromDio(responseWith(401, retryAfter: '3009'));
+
+      expect(e.statusCode, 401);
+      expect(e.retryAfterSeconds, isNull);
+      expect(e.isRateLimited, isFalse);
+    });
+
+    test('does not invent a wait time when the header is missing', () {
+      final e = AuthException.fromDio(responseWith(429));
+
+      expect(e.isRateLimited, isTrue);
+      expect(e.retryAfterSeconds, isNull);
+      expect(e.message, contains('попыток'));
+    });
+
+    test('prefers the backend Russian detail over the generic message', () {
+      final e = AuthException.fromDio(
+        responseWith(401, body: {'detail': 'Неверный логин или пароль'}),
       );
+      expect(e.message, 'Неверный логин или пароль');
+    });
 
-      final dioException = DioException(
-        requestOptions: RequestOptions(path: '/api/v1/auth/login'),
-        response: mockResponse,
-        type: DioExceptionType.badResponse,
+    test('transport failures carry no status code', () {
+      final e = AuthException.fromDio(
+        DioException.connectionError(
+          requestOptions: RequestOptions(path: '/api/v1/auth/login'),
+          reason: 'offline',
+        ),
       );
-
-      // Act
-      final lockoutDuration = AuthRepository.parseLockoutDuration(dioException);
-
-      // Assert
-      expect(lockoutDuration, isNotNull);
-      expect(lockoutDuration!.inMinutes, 5);
+      expect(e.statusCode, isNull);
+      expect(e.isNetworkError, isTrue);
     });
   });
 }
