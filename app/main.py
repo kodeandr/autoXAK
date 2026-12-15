@@ -432,6 +432,19 @@ def service_worker():
     return FileResponse(_resolve_static_file("sw.js"), media_type="application/javascript", headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"})
 
 
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+async def favicon():
+    """Serve the bundled brand icon; the file is read-only input, never written."""
+    try:
+        path = _resolve_static_file("favicon.ico")
+    except HTTPException:
+        path = _resolve_static_file("favicon.svg")
+        media_type = "image/svg+xml"
+    else:
+        media_type = "image/x-icon"
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=604800"})
+
+
 @app.get("/ready", include_in_schema=False)
 async def readiness_check(db: AsyncSession = Depends(get_db)):
     """Separate process liveness from readiness for database-backed requests."""
