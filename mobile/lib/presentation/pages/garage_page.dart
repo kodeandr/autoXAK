@@ -1,11 +1,73 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../../domain/models/vehicle_catalog.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/vehicle_provider.dart';
 import '../widgets/theme.dart';
+import 'dashboard_page.dart' show formatDecimal, kNoData;
 
-/// Garage page — vehicle management
+/// Body/chassis options, exactly the values `static/setup.html` submits.
+const List<({String value, String label})> kBodyTypes = [
+  (value: 'crossover', label: 'Кроссовер'),
+  (value: 'sedan', label: 'Седан'),
+  (value: 'hatchback', label: 'Хэтчбек'),
+  (value: 'wagon', label: 'Универсал'),
+  (value: 'suv', label: 'Внедорожник'),
+  (value: 'coupe', label: 'Купе'),
+  (value: 'minivan', label: 'Минивэн'),
+];
+
+const List<({String value, String label})> kTransmissions = [
+  (value: 'DCT', label: 'Роботизированная'),
+  (value: 'AT', label: 'Автоматическая'),
+  (value: 'CVT', label: 'Вариатор'),
+  (value: 'MT', label: 'Механическая'),
+];
+
+const List<({String value, String label})> kDrivetrains = [
+  (value: 'FWD', label: 'Передний'),
+  (value: 'AWD', label: 'Полный'),
+  (value: 'RWD', label: 'Задний'),
+];
+
+const List<({String value, String label})> kFuelTypes = [
+  (value: 'gasoline', label: 'Бензин'),
+  (value: 'diesel', label: 'Дизель'),
+  (value: 'unknown', label: 'Не указано'),
+];
+
+/// Mass ladder from the web form — values are pre-validated for the wire profile.
+const List<double> kMassOptions = [
+  1100,
+  1200,
+  1300,
+  1400,
+  1500,
+  1600,
+  1700,
+  1800,
+  1900,
+  2000,
+  2200,
+  2500,
+];
+
+const List<double> kEngineOptions = [
+  1.2,
+  1.4,
+  1.5,
+  1.6,
+  1.8,
+  2.0,
+  2.4,
+  2.5,
+  3.0,
+  3.5,
+];
+
+/// Garage — registry catalog + manual synthesis, both persisted for real.
 class GaragePage extends ConsumerStatefulWidget {
   const GaragePage({super.key});
 
@@ -14,393 +76,672 @@ class GaragePage extends ConsumerStatefulWidget {
 }
 
 class _GaragePageState extends ConsumerState<GaragePage> {
-  int _currentScreen = 0; // 0 = view, 1 = edit
   int _currentTab = 0; // 0 = registry, 1 = manual
-  String _selectedMake = 'Haval';
-  String _selectedModel = 'Jolion';
-  String _selectedTrim = '1.5T 4WD';
-  double _fuelConsumption = 7.5;
+  bool _saving = false;
 
-  final _makeOptions = ['Haval', 'Toyota', 'BMW', 'Mercedes'];
-  final _modelsByMake = {
-    'Haval': ['Jolion', 'F7', 'H6'],
-    'Toyota': ['Camry', 'Corolla', 'Prius'],
-    'BMW': ['X3', '3 Series', '5 Series'],
-    'Mercedes': ['E-Class', 'C-Class', 'GLE'],
-  };
-  final _trimsByModel = {
-    'Jolion': ['1.5T 4WD', '1.5T 2WD', '2.0 4WD'],
-    'F7': ['1.5T EcoBoost', '2.0T'],
-  };
+  // Registry cascade.
+  String? _makeId;
+  String? _modelId;
+  String? _trimId;
 
-  final _customNameController = TextEditingController();
-  final _customMassController = TextEditingController();
-  final _customFuelController = TextEditingController();
+  // Manual tab.
+  final _nameController = TextEditingController();
+  String _bodyType = 'crossover';
+  double _massKg = 1600;
+  double _engineL = 1.5;
+  String _drivetrain = 'AWD';
+  String _transmission = 'DCT';
+  String _fuelType = 'gasoline';
+
+  final _registryFuelController = TextEditingController();
+  final _manualFuelController = TextEditingController();
 
   @override
   void dispose() {
-    _customNameController.dispose();
-    _customMassController.dispose();
-    _customFuelController.dispose();
+    _nameController.dispose();
+    _registryFuelController.dispose();
+    _manualFuelController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final authState = ref.watch(authProvider);
+    final session = ref.watch(authProvider).asData?.value;
 
-    return authState.when(
-      data: (session) {
-        if (session == null) return const SizedBox();
+    return Scaffold(
+      backgroundColor: AppTheme.colorBgRoot,
+      appBar: AppBar(
+        title: const Text('Гараж'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: _saving ? null : () => context.pop(),
+        ),
+      ),
+      body: session == null
+          ? const Center(child: Text('Требуется вход'))
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(AppTheme.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildCurrentVehicle(session.userId),
+                  const SizedBox(height: 24),
+                  _buildTabSwitcher(),
+                  const SizedBox(height: 20),
+                  if (_currentTab == 0)
+                    _buildRegistryTab()
+                  else
+                    _buildManualTab(),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: _saving ? null : () => _save(session.userId),
+                      child: _saving
+                          ? const SizedBox(
+                              height: 18,
+                              width: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('Сохранить автомобиль'),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: _saving ? null : () => context.pop(),
+                      child: const Text('Отмена'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
 
-        return Scaffold(
-          backgroundColor: AppTheme.colorBgRoot,
-          appBar: AppBar(
-            title: const Text('Гараж'),
-            leading: IconButton(
-              icon: const Icon(Icons.arrow_back),
-              onPressed: () => context.pop(),
+  Widget _buildCurrentVehicle(String userId) {
+    final vehicle = ref.watch(vehicleDisplayProvider(userId));
+    final name = vehicle.asData?.value?.carName ?? 'Мой автомобиль';
+    final consumption = vehicle.asData?.value?.fuelConsumptionL100Km;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.colorBgCard,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        border: Border.all(color: AppTheme.colorBorderCard),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.directions_car,
+            size: 40,
+            color: AppTheme.colorAccentGreen,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Мой автомобиль',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppTheme.colorTextSecondary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  consumption == null
+                      ? 'расход: $kNoData'
+                      : '${formatDecimal(consumption)} л/100 км',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppTheme.colorTextSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
-          body: _currentScreen == 0
-              ? _buildViewScreen(context)
-              : _buildEditScreen(context, session.userId),
-        );
-      },
-      loading: () => const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      ),
-      error: (err, _) => Scaffold(
-        body: Center(child: Text('Не удалось загрузить данные')),
-      ),
-    );
-  }
-
-  Widget _buildViewScreen(BuildContext context) {
-    return SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            const SizedBox(height: 20),
-            Container(
-              width: 120,
-              height: 120,
-              decoration: BoxDecoration(
-                color: AppTheme.colorBgCard,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.directions_car,
-                size: 60,
-                color: AppTheme.colorAccentGreen,
-              ),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'Haval Jolion 1.5T 4WD',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              '7.5 л/100км',
-              style: TextStyle(
-                fontSize: 14,
-                color: AppTheme.colorTextSecondary,
-              ),
-            ),
-            const SizedBox(height: 32),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () => setState(() => _currentScreen = 1),
-                child: const Text('Изменить автомобиль'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEditScreen(BuildContext context, String userId) {
-    return SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildTabSwitcher(),
-            const SizedBox(height: 20),
-            _currentTab == 0
-                ? _buildRegistryTab()
-                : _buildManualTab(),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () => _saveVehicle(context, userId),
-                child: const Text('Сохранить автомобиль'),
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                onPressed: () => setState(() => _currentScreen = 0),
-                child: const Text('Отмена'),
-              ),
-            ),
-          ],
-        ),
+        ],
       ),
     );
   }
 
   Widget _buildTabSwitcher() {
-    return Row(
-      children: [
-        Expanded(
-          child: GestureDetector(
-            onTap: () => setState(() => _currentTab = 0),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: _currentTab == 0
-                        ? AppTheme.colorAccentLime
-                        : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
+    Widget tab(int index, String label) => Expanded(
+      child: GestureDetector(
+        onTap: _saving ? null : () => setState(() => _currentTab = index),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: _currentTab == index
+                    ? AppTheme.colorAccentLime
+                    : Colors.transparent,
+                width: 2,
               ),
-              child: Text(
-                'Из реестра',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: _currentTab == 0
-                      ? AppTheme.colorTextPrimary
-                      : AppTheme.colorTextSecondary,
-                ),
-              ),
+            ),
+          ),
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: _currentTab == index
+                  ? AppTheme.colorTextPrimary
+                  : AppTheme.colorTextSecondary,
             ),
           ),
         ),
-        Expanded(
-          child: GestureDetector(
-            onTap: () => setState(() => _currentTab = 1),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: _currentTab == 1
-                        ? AppTheme.colorAccentLime
-                        : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
-              ),
-              child: Text(
-                'Вручную',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: _currentTab == 1
-                      ? AppTheme.colorTextPrimary
-                      : AppTheme.colorTextSecondary,
-                ),
-              ),
-            ),
+      ),
+    );
+
+    return Row(children: [tab(0, 'Из реестра'), tab(1, 'Вручную')]);
+  }
+
+  // ── Registry tab ──────────────────────────────────────────────
+
+  Widget _buildRegistryTab() {
+    final catalog = ref.watch(vehicleCatalogProvider);
+
+    return catalog.when(
+      loading: () => const Padding(
+        padding: EdgeInsets.symmetric(vertical: 40),
+        child: Center(child: CircularProgressIndicator()),
+      ),
+      error: (error, stackTrace) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Каталог сейчас недоступен. Можно добавить автомобиль вручную '
+            'или повторить загрузку.',
+            style: TextStyle(fontSize: 13, color: AppTheme.colorTextSecondary),
           ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: () => ref.invalidate(vehicleCatalogProvider),
+            child: const Text('Повторить'),
+          ),
+        ],
+      ),
+      data: (data) {
+        if (data.trims.isEmpty) {
+          return const Text(
+            'Каталог пуст. Добавьте автомобиль вручную.',
+            style: TextStyle(fontSize: 13, color: AppTheme.colorTextSecondary),
+          );
+        }
+        _syncSelection(data);
+        return _buildRegistryForm(data);
+      },
+    );
+  }
+
+  /// Bind the cascade to the loaded catalog so the form can never sit in an
+  /// impossible state (a trim without its make or model).
+  ///
+  /// Mutating state during build is not allowed, so the defaults are applied
+  /// through a post-frame callback; the widget renders the derived values
+  /// directly in the meantime.
+  void _syncSelection(VehicleCatalog catalog) {
+    final makeId = _makeId ?? catalog.trims.first.makeId;
+    final models = catalog.modelsFor(makeId);
+    final modelId =
+        _modelId ??
+        (models.isEmpty ? null : catalog.modelIdOf(makeId, models.first));
+    final trims = modelId == null
+        ? const <CatalogTrim>[]
+        : catalog.trimsFor(makeId, modelId);
+    final trimId = trims.any((t) => t.id == _trimId)
+        ? _trimId
+        : (trims.isEmpty ? null : trims.first.id);
+
+    if (makeId == _makeId && modelId == _modelId && trimId == _trimId) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() {
+        _makeId = makeId;
+        _modelId = modelId;
+        _trimId = trimId;
+      });
+    });
+  }
+
+  /// The trim currently selected, with the same first-option defaults the form
+  /// renders. Shared by the form and the save path so they cannot disagree.
+  CatalogTrim? _derivedTrim(VehicleCatalog catalog) {
+    final makeId = _makeId ?? catalog.trims.first.makeId;
+    final models = catalog.modelsFor(makeId);
+    final modelId =
+        _modelId ??
+        (models.isEmpty ? null : catalog.modelIdOf(makeId, models.first));
+    final trims = modelId == null
+        ? const <CatalogTrim>[]
+        : catalog.trimsFor(makeId, modelId);
+    final trimId = trims.any((t) => t.id == _trimId)
+        ? _trimId
+        : (trims.isEmpty ? null : trims.first.id);
+    return catalog.trimById(trimId ?? '');
+  }
+
+  Widget _buildRegistryForm(VehicleCatalog catalog) {
+    final makeId = _makeId ?? catalog.trims.first.makeId;
+    final makeLabel = catalog.trims.firstWhere((t) => t.makeId == makeId).make;
+    final models = catalog.modelsFor(makeId);
+    final modelId =
+        _modelId ??
+        (models.isEmpty ? null : catalog.modelIdOf(makeId, models.first));
+    final trims = modelId == null
+        ? const <CatalogTrim>[]
+        : catalog.trimsFor(makeId, modelId);
+    final selected = _derivedTrim(catalog);
+    final trimId = selected?.id;
+    final registryFuel = selected?.baseCityFuelRateL100km;
+    // The model dropdown shows the human name; its value is that same name so
+    // `models.contains(value)` stays meaningful for the shared field widget.
+    final modelName = selected?.model ?? (models.isEmpty ? '—' : models.first);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _DropdownField<String>(
+          label: 'Марка',
+          value: makeLabel,
+          options: catalog.makes,
+          optionLabel: (value) => value,
+          onChanged: (value) {
+            final newMakeId = catalog.makeIdOf(value);
+            if (newMakeId == null) return;
+            setState(() {
+              // Changing the make invalidates both the model and the trim.
+              _makeId = newMakeId;
+              final nextModels = catalog.modelsFor(newMakeId);
+              _modelId = nextModels.isEmpty
+                  ? null
+                  : catalog.modelIdOf(newMakeId, nextModels.first);
+              final nextTrims = _modelId == null
+                  ? const <CatalogTrim>[]
+                  : catalog.trimsFor(newMakeId, _modelId!);
+              _trimId = nextTrims.isEmpty ? null : nextTrims.first.id;
+              _registryFuelController.clear();
+            });
+          },
+        ),
+        const SizedBox(height: 16),
+        _DropdownField<String>(
+          label: 'Модель',
+          value: modelName,
+          options: models.isEmpty ? const ['—'] : models,
+          optionLabel: (value) => value,
+          onChanged: (value) {
+            if (models.isEmpty) return;
+            final newModelId = catalog.modelIdOf(makeId, value);
+            if (newModelId == null) return;
+            setState(() {
+              // Changing the model invalidates the trim.
+              _modelId = newModelId;
+              final nextTrims = catalog.trimsFor(makeId, newModelId);
+              _trimId = nextTrims.isEmpty ? null : nextTrims.first.id;
+              _registryFuelController.clear();
+            });
+          },
+        ),
+        const SizedBox(height: 16),
+        _DropdownField<String>(
+          label: 'Модификация',
+          value: trimId ?? '—',
+          options: trims.isEmpty
+              ? const ['—']
+              : [for (final trim in trims) trim.id],
+          optionLabel: (id) => catalog.trimById(id)?.trim ?? id,
+          onChanged: (id) {
+            if (trims.isEmpty) return;
+            setState(() {
+              _trimId = id;
+              _registryFuelController.clear();
+            });
+          },
+        ),
+        const SizedBox(height: 16),
+        _FuelField(
+          controller: _registryFuelController,
+          hint: registryFuel == null
+              ? 'Из паспорта автомобиля'
+              : 'Из паспорта: ${formatDecimal(registryFuel)}',
+          onChanged: (_) => setState(() {}),
         ),
       ],
     );
   }
 
-  Widget _buildRegistryTab() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildDropdownField('Марка', _selectedMake, _makeOptions, (value) {
-          setState(() {
-            _selectedMake = value;
-            _selectedModel = _modelsByMake[value]?.first ?? '';
-          });
-        }),
-        const SizedBox(height: 16),
-        _buildDropdownField(
-          'Модель',
-          _selectedModel,
-          _modelsByMake[_selectedMake] ?? [],
-          (value) => setState(() => _selectedModel = value),
-        ),
-        const SizedBox(height: 16),
-        _buildDropdownField(
-          'Комплектация',
-          _selectedTrim,
-          _trimsByModel[_selectedModel] ?? [],
-          (value) => setState(() => _selectedTrim = value),
-        ),
-        const SizedBox(height: 16),
-        _buildNumberField(
-          'Расход топлива (л/100км)',
-          _fuelConsumption,
-          (value) => setState(() => _fuelConsumption = value),
-        ),
-      ],
-    );
-  }
+  // ── Manual tab ────────────────────────────────────────────────
 
   Widget _buildManualTab() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildTextField('Название', _customNameController),
-        const SizedBox(height: 16),
-        _buildDropdownField(
-          'Тип кузова',
-          'Седан',
-          ['Седан', 'Внедорожник', 'Хэтчбек', 'Пикап'],
-          (_) {},
+        _TextField(
+          label: 'Название автомобиля',
+          hint: '1–12 символов',
+          controller: _nameController,
+          maxLength: 12,
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 16),
-        _buildTextField('Масса (кг)', _customMassController),
-        const SizedBox(height: 16),
-        _buildTextField('Объём двигателя (куб.см)', TextEditingController()),
-        const SizedBox(height: 16),
-        _buildDropdownField(
-          'Коробка передач',
-          'Автомат',
-          ['Механика', 'Автомат', 'Вариатор'],
-          (_) {},
+        _DropdownField<String>(
+          label: 'Тип кузова',
+          value: _labelOf(kBodyTypes, _bodyType),
+          options: [for (final item in kBodyTypes) item.value],
+          optionLabel: (value) => _labelOf(kBodyTypes, value),
+          onChanged: (value) => setState(() => _bodyType = value),
         ),
         const SizedBox(height: 16),
-        _buildTextField('Расход топлива (л/100км)', _customFuelController),
-      ],
-    );
-  }
-
-  Widget _buildDropdownField(
-    String label,
-    String value,
-    List<String> options,
-    Function(String) onChanged,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 13,
-            color: AppTheme.colorTextSecondary,
-          ),
+        _DropdownField<double>(
+          label: 'Снаряженная масса, кг',
+          value: _massKg,
+          options: kMassOptions,
+          optionLabel: (value) => formatDecimal(value, decimals: 0),
+          onChanged: (value) => setState(() => _massKg = value),
         ),
-        const SizedBox(height: 6),
-        DropdownButton<String>(
-          value: value,
-          onChanged: (val) => onChanged(val ?? value),
-          isExpanded: true,
-          underline: Container(),
-          items: options
-              .map((v) => DropdownMenuItem(value: v, child: Text(v)))
-              .toList(),
+        const SizedBox(height: 16),
+        _DropdownField<double>(
+          label: 'Объём двигателя, л',
+          value: _engineL,
+          options: kEngineOptions,
+          optionLabel: (value) => '${formatDecimal(value)} л',
+          onChanged: (value) => setState(() => _engineL = value),
         ),
-      ],
-    );
-  }
-
-  Widget _buildTextField(String label, TextEditingController controller) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 13,
-            color: AppTheme.colorTextSecondary,
-          ),
+        const SizedBox(height: 16),
+        _DropdownField<String>(
+          label: 'Привод',
+          value: _labelOf(kDrivetrains, _drivetrain),
+          options: [for (final item in kDrivetrains) item.value],
+          optionLabel: (value) => _labelOf(kDrivetrains, value),
+          onChanged: (value) => setState(() => _drivetrain = value),
         ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          decoration: InputDecoration(
-            hintText: label,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          ),
+        const SizedBox(height: 16),
+        _DropdownField<String>(
+          label: 'Коробка передач',
+          value: _labelOf(kTransmissions, _transmission),
+          options: [for (final item in kTransmissions) item.value],
+          optionLabel: (value) => _labelOf(kTransmissions, value),
+          onChanged: (value) => setState(() => _transmission = value),
+        ),
+        const SizedBox(height: 16),
+        _DropdownField<String>(
+          label: 'Топливо',
+          value: _labelOf(kFuelTypes, _fuelType),
+          options: [for (final item in kFuelTypes) item.value],
+          optionLabel: (value) => _labelOf(kFuelTypes, value),
+          onChanged: (value) => setState(() => _fuelType = value),
+        ),
+        const SizedBox(height: 16),
+        _FuelField(
+          controller: _manualFuelController,
+          hint: 'Из паспорта автомобиля',
+          onChanged: (_) => setState(() {}),
         ),
       ],
     );
   }
 
-  Widget _buildNumberField(
-    String label,
-    double value,
-    Function(double) onChanged,
-  ) {
-    final controller =
-        TextEditingController(text: value.toStringAsFixed(1));
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 13,
-            color: AppTheme.colorTextSecondary,
-          ),
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          onChanged: (v) =>
-              onChanged(double.tryParse(v) ?? value),
-          decoration: InputDecoration(
-            hintText: label,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          ),
-        ),
-      ],
-    );
+  String _labelOf(List<({String value, String label})> options, String value) {
+    for (final option in options) {
+      if (option.value == value) return option.label;
+    }
+    return value;
   }
 
-  Future<void> _saveVehicle(BuildContext context, String userId) async {
-    final repo = await ref.read(vehicleRepositoryProvider.future);
-    if (!context.mounted) return;
-    final fuel = _currentTab == 0 ? _fuelConsumption : double.tryParse(_customFuelController.text) ?? 7.5;
+  // ── Save ──────────────────────────────────────────────────────
 
-    if (!repo.validateFuelConsumption(fuel)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Расход топлива должен быть больше 0 и не больше 100 л/100км')),
-      );
+  Future<void> _save(String userId) async {
+    final message = _currentTab == 0
+        ? await _saveRegistry(userId)
+        : await _saveManual(userId);
+    if (!mounted) return;
+
+    if (message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
       return;
     }
+    context.pop();
+  }
 
-    ref.read(vehicleProvider.notifier).saveVehicle(
+  /// Returns an error message, or `null` when everything persisted.
+  Future<String?> _saveRegistry(String userId) async {
+    final catalog = ref.read(vehicleCatalogProvider).asData?.value;
+    final trim = catalog == null ? null : _derivedTrim(catalog);
+    if (trim == null) {
+      return catalog == null || catalog.trims.isEmpty
+          ? 'Каталог пуст. Добавьте автомобиль вручную.'
+          : 'Выберите марку и модель автомобиля из списка.';
+    }
+    // Same fallback as the web form: a typed value wins, the passport rate
+    // otherwise. An explicit 0 or junk is a user error, not a default.
+    final typed = double.tryParse(_registryFuelController.text.trim());
+    final fuel = typed ?? trim.baseCityFuelRateL100km;
+    if (fuel == null) {
+      return 'Укажите городской расход больше 0 и до 100 л/100 км.';
+    }
+
+    return _persist(
       userId,
-      'vehicle_${DateTime.now().millisecondsSinceEpoch}',
-      {
-        'make': _selectedMake,
-        'model': _selectedModel,
-        'year': DateTime.now().year,
-        'fuel_consumption': fuel,
-      },
+      (repo) => repo.saveRegistryVehicle(
+        userId,
+        RegistryVehicleSelection(
+          trimId: trim.id,
+          fullName: trim.fullName,
+          make: trim.make,
+          model: trim.model,
+          fuelConsumptionL100Km: fuel,
+          massKg: trim.curbWeightKg,
+          displacementL: trim.engineDisplacementL,
+          transmission: trim.transmissionType,
+          fuelType: 'unknown',
+        ),
+      ),
     );
+  }
 
-    setState(() => _currentScreen = 0);
+  Future<String?> _saveManual(String userId) async {
+    final name = _nameController.text.trim();
+    if (name.isEmpty || name.runes.length > 12) {
+      return 'Название: от 1 до 12 символов';
+    }
+    final fuel = double.tryParse(_manualFuelController.text.trim());
+    if (fuel == null) {
+      return 'Укажите городской расход больше 0 и до 100 л/100 км.';
+    }
+
+    return _persist(
+      userId,
+      (repo) => repo.saveManualVehicle(
+        userId,
+        ManualVehicleInput(
+          name: name,
+          bodyType: _bodyType,
+          transmission: _transmission,
+          drivetrain: _drivetrain,
+          massKg: _massKg,
+          displacementL: _engineL,
+          fuelType: _fuelType,
+          fuelConsumptionL100Km: fuel,
+        ),
+      ),
+    );
+  }
+
+  Future<String?> _persist(
+    String userId,
+    Future<Object?> Function(VehicleRepository repo) action,
+  ) async {
+    setState(() => _saving = true);
+    try {
+      await ref.read(vehicleProvider.notifier).saveVehicle(userId, (
+        repo,
+      ) async {
+        await action(repo);
+        // The notifier expects the persisted row back for its state.
+        return (await repo.getVehicle(userId))!;
+      });
+      // The notifier already invalidated the cockpit providers on success.
+      return null;
+    } on VehicleSaveException catch (error) {
+      // A partial save still wrote the local row — refresh what is real.
+      ref.invalidate(vehicleDisplayProvider(userId));
+      return error.message;
+    } catch (error) {
+      return 'Не удалось сохранить автомобиль. Проверьте соединение и повторите.';
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+}
+
+// ────────────────────────────────────────────────────────────────
+// Small form widgets shared by both tabs
+// ────────────────────────────────────────────────────────────────
+
+class _FieldLabel extends StatelessWidget {
+  final String text;
+  const _FieldLabel(this.text);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: Text(
+      text,
+      style: const TextStyle(fontSize: 13, color: AppTheme.colorTextSecondary),
+    ),
+  );
+}
+
+class _DropdownField<T> extends StatelessWidget {
+  final String label;
+  final T value;
+  final List<T> options;
+  final String Function(T value) optionLabel;
+  final ValueChanged<T> onChanged;
+
+  const _DropdownField({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.optionLabel,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final safeValue = options.contains(value) ? value : options.first;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _FieldLabel(label),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: AppTheme.colorBgModal,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.colorBorderInput),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              value: safeValue,
+              isExpanded: true,
+              onChanged: (selected) {
+                if (selected != null) onChanged(selected);
+              },
+              items: [
+                for (final option in options)
+                  DropdownMenuItem(
+                    value: option,
+                    child: Text(optionLabel(option)),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TextField extends StatelessWidget {
+  final String label;
+  final String hint;
+  final TextEditingController controller;
+  final int? maxLength;
+  final ValueChanged<String>? onChanged;
+
+  const _TextField({
+    required this.label,
+    required this.hint,
+    required this.controller,
+    this.maxLength,
+    this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _FieldLabel(label),
+        TextField(
+          controller: controller,
+          maxLength: maxLength,
+          onChanged: onChanged,
+          decoration: InputDecoration(hintText: hint, counterText: ''),
+        ),
+      ],
+    );
+  }
+}
+
+class _FuelField extends StatelessWidget {
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String>? onChanged;
+
+  const _FuelField({
+    required this.controller,
+    required this.hint,
+    this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _FieldLabel('Городской расход, л/100 км'),
+        TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: onChanged,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Используется для расчётной экономии',
+          style: TextStyle(fontSize: 12, color: AppTheme.colorTextSecondary),
+        ),
+      ],
+    );
   }
 }

@@ -4,7 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/presentation/pages/dashboard_page.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/domain/models/auth_session.dart';
+import 'package:mobile/domain/models/dashboard_snapshot.dart';
 import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/dashboard_provider.dart';
+import 'package:mobile/providers/vehicle_provider.dart';
+import 'package:mobile/data/datasources/local/app_database.dart';
 
 class _FakeAuthNotifier extends AuthNotifier {
   @override
@@ -13,83 +17,204 @@ class _FakeAuthNotifier extends AuthNotifier {
       userId: 'test_user',
       token: 'test_token',
       name: 'Test User',
-      carId: 'test_car',
+      carId: 'haval_jolion_15t_4wd',
       isGuest: false,
     );
   }
 }
 
+const _dashboardPayload = {
+  'user_id': 'test_user',
+  'car_id': 'haval_jolion_15t_4wd',
+  'fuel_price_rub': 72.40,
+  'service_cost_rub': 9500.0,
+  'total_savings_rub': 1284.5,
+  'month_savings_rub': 318.25,
+  'total_trips': 27,
+  'total_distance_km': 812.4,
+  'oil_remaining_percent': null,
+  'ghost_twin_status': 'базовый лихач',
+  'math_version': '2.0.0',
+  'balance_provenance': 'legacy_or_user_reported_not_reference_validated',
+  'oil_resource_status': 'unavailable_without_validated_degradation_model',
+  'cpa_recommended': false,
+  'cpa_offer_text': null,
+  'range_bank_km': 46.5,
+  'total_fuel_saved_liters': 5.75,
+  'autonomy_days_extended': null,
+};
+
+const _progressPayload = {
+  'days': 7,
+  'policy': 'smooth-sample-fraction-1',
+  'trip_count': 9,
+  'average': 78.4,
+  'previous_average': 71.0,
+  'delta': 7.4,
+  'sufficient_data': true,
+  'points': [
+    {'date': '2026-12-09', 'score': null},
+    {'date': '2026-12-10', 'score': 76.0},
+    {'date': '2026-12-11', 'score': 80.8},
+  ],
+  'period_start': '2026-12-09',
+  'period_end': '2026-12-15',
+};
+
+VehicleProfileSnapshot _profile({
+  String? carName = 'Haval Jolion 1.5T 4WD',
+  double? fuel = 7.5,
+}) => VehicleProfileSnapshot(
+  userId: 'test_user',
+  carId: 'haval_jolion_15t_4wd',
+  carName: carName,
+  fuelConsumptionL100Km: fuel,
+);
+
+Widget _build({
+  DashboardSnapshot? dashboard,
+  ProgressSnapshot? progress,
+  bool dashboardFails = false,
+  bool progressFails = false,
+  VehicleProfileSnapshot? profile,
+}) {
+  return ProviderScope(
+    overrides: [
+      authProvider.overrideWith(_FakeAuthNotifier.new),
+      dashboardSnapshotProvider.overrideWith((ref, userId) async {
+        if (dashboardFails) throw StateError('offline');
+        return dashboard ??
+            DashboardSnapshot.fromJson(
+              Map<String, dynamic>.from(_dashboardPayload),
+            );
+      }),
+      dashboardProvider.overrideWith((ref, userId) async {
+        if (progressFails) throw StateError('offline');
+        return progress ??
+            ProgressSnapshot.fromJson(
+              Map<String, dynamic>.from(_progressPayload),
+            );
+      }),
+      vehicleDisplayProvider.overrideWith(
+        (ref, userId) async => profile ?? _profile(),
+      ),
+      // No local recording vehicle in these widget tests.
+      vehicleProvider.overrideWith(_EmptyVehicleNotifier.new),
+    ],
+    child: MaterialApp(
+      theme: AppTheme.buildTheme(),
+      home: const DashboardPage(),
+    ),
+  );
+}
+
+class _EmptyVehicleNotifier extends VehicleNotifier {
+  @override
+  Future<RecordingVehicleRow?> build() async => null;
+}
+
 void main() {
   group('DashboardPage', () {
-    testWidgets('Dashboard renders when authenticated', (WidgetTester tester) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authProvider.overrideWith(_FakeAuthNotifier.new),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.buildTheme(),
-            home: const DashboardPage(),
-          ),
-        ),
-      );
+    testWidgets('renders live /dashboard values', (tester) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
 
-      await tester.pump();
-      expect(find.text('autoXAK'), findsWidgets);
+      expect(find.text('Моя экономия'), findsOneWidget);
+      expect(find.text('+1 284,5 ₽'), findsOneWidget);
+      expect(find.text('За месяц: +318,3 ₽'), findsOneWidget);
+      expect(find.text('Банк автономности'), findsOneWidget);
+      expect(find.text('46,5 км'), findsOneWidget);
+      expect(find.text('Поездок в базе'), findsOneWidget);
+      expect(find.text('27'), findsOneWidget);
     });
 
-    testWidgets('Start trip button is visible when authenticated', (WidgetTester tester) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authProvider.overrideWith(_FakeAuthNotifier.new),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.buildTheme(),
-            home: const DashboardPage(),
-          ),
-        ),
-      );
+    testWidgets('renders live /progress values', (tester) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
 
-      await tester.pump();
-      expect(find.text('Начать поездку'), findsOneWidget);
+      expect(find.text('Мой прогресс'), findsOneWidget);
+      expect(find.text('78,4'), findsOneWidget);
+      expect(find.text('+7,4 пунктов'), findsOneWidget);
+      expect(find.text('Поездок за неделю: 9'), findsOneWidget);
     });
 
-    testWidgets('Vehicle banner shows car id', (WidgetTester tester) async {
+    testWidgets('never shows the removed hardcoded placeholders', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
+
+      expect(find.text('450 ₽'), findsNothing);
+      expect(find.text('12 поездок'), findsNothing);
+      expect(find.text('Статус привидения'), findsNothing);
+      expect(find.text('базовый лихач'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    });
+
+    testWidgets('shows «нет данных» for missing metrics, not zeros', (
+      tester,
+    ) async {
+      final sparse = DashboardSnapshot.fromJson({
+        'user_id': 'test_user',
+        'car_id': 'haval_jolion_15t_4wd',
+      });
+      final sparseProgress = ProgressSnapshot.fromJson({
+        'days': 7,
+        'policy': 'smooth-sample-fraction-1',
+        'points': [],
+      });
+
       await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authProvider.overrideWith(_FakeAuthNotifier.new),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.buildTheme(),
-            home: const DashboardPage(),
-          ),
+        _build(
+          dashboard: sparse,
+          progress: sparseProgress,
+          profile: _profile(carName: 'Мой автомобиль', fuel: null),
         ),
       );
+      await tester.pumpAndSettle();
 
-      await tester.pump();
-      // Car ID from fake auth session
-      expect(find.text('test_car'), findsOneWidget);
+      // Savings amount, range bank and trip count each degrade independently.
+      expect(find.text('нет данных'), findsNWidgets(3));
+      expect(find.text('Топливо: нет данных'), findsOneWidget);
+      expect(find.text('Пробег: нет данных'), findsOneWidget);
+      expect(find.text('расход: нет данных'), findsOneWidget);
+      expect(find.text('0 ₽'), findsNothing);
+      expect(find.text('0'), findsNothing);
+    });
+
+    testWidgets('shows «нет данных» when the endpoints fail', (tester) async {
+      await tester.pumpWidget(
+        _build(dashboardFails: true, progressFails: true),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('нет данных'), findsNWidgets(3));
+      expect(find.text('Не удалось загрузить прогресс'), findsOneWidget);
+    });
+
+    testWidgets('vehicle banner shows the human-readable name', (tester) async {
+      await tester.pumpWidget(
+        _build(profile: _profile(carName: 'Haval Jolion 1.5T 4WD', fuel: 7.5)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Haval Jolion 1.5T 4WD'), findsOneWidget);
+      expect(find.text('7,5 л/100 км'), findsOneWidget);
+      // The raw registry id must never leak into the UI.
+      expect(find.text('haval_jolion_15t_4wd'), findsNothing);
       expect(find.text('Автомобиль'), findsOneWidget);
     });
 
-    testWidgets('Копилка label is present on savings card',
-        (WidgetTester tester) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            authProvider.overrideWith(_FakeAuthNotifier.new),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.buildTheme(),
-            home: const DashboardPage(),
-          ),
-        ),
-      );
+    testWidgets('start trip CTA and top bar actions are present', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
 
-      await tester.pump();
-      expect(find.text('Копилка'), findsOneWidget);
+      expect(find.text('autoXAK'), findsWidgets);
+      expect(find.text('Начать поездку'), findsOneWidget);
+      expect(find.byIcon(Icons.history), findsOneWidget);
+      expect(find.byIcon(Icons.logout), findsOneWidget);
     });
   });
 }

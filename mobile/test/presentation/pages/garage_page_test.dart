@@ -1,0 +1,359 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile/data/datasources/local/app_database.dart';
+import 'package:mobile/domain/models/auth_session.dart';
+import 'package:mobile/domain/models/dashboard_snapshot.dart';
+import 'package:mobile/domain/models/vehicle_catalog.dart';
+import 'package:go_router/go_router.dart';
+import 'package:mobile/presentation/pages/garage_page.dart';
+import 'package:mobile/presentation/widgets/theme.dart';
+import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/vehicle_provider.dart';
+
+class _FakeAuthNotifier extends AuthNotifier {
+  @override
+  Future<AuthSession?> build() async {
+    return AuthSession(
+      userId: 'test_user',
+      token: 'test_token',
+      name: 'Test User',
+      carId: 'haval_jolion_15t_4wd',
+      isGuest: false,
+    );
+  }
+}
+
+/// Two makes, two models, three trims — enough to prove the cascade resets.
+const _catalogJson = {
+  'catalog': [
+    {
+      'id': 'trim_jolion_15t_4wd',
+      'make_id': 'make_haval',
+      'model_id': 'model_jolion',
+      'make': 'Haval',
+      'model': 'Jolion',
+      'body_type': 'crossover',
+      'trim': '1.5T 4WD',
+      'badge_name': '1.5T 4WD',
+      'full_name': 'Haval Jolion 1.5T 4WD',
+      'base_city_fuel_rate_l100km': 8.5,
+      'curb_weight_kg': 1610.0,
+      'engine_displacement_l': 1.5,
+      'drivetrain_type': 'AWD',
+      'transmission_type': 'DCT',
+    },
+    {
+      'id': 'trim_jolion_15t_2wd',
+      'make_id': 'make_haval',
+      'model_id': 'model_jolion',
+      'make': 'Haval',
+      'model': 'Jolion',
+      'body_type': 'crossover',
+      'trim': '1.5T 2WD',
+      'badge_name': '1.5T 2WD',
+      'full_name': 'Haval Jolion 1.5T 2WD',
+      'base_city_fuel_rate_l100km': 7.9,
+      'curb_weight_kg': 1545.0,
+      'engine_displacement_l': 1.5,
+      'drivetrain_type': 'FWD',
+      'transmission_type': 'DCT',
+    },
+    {
+      'id': 'trim_camry_25',
+      'make_id': 'make_toyota',
+      'model_id': 'model_camry',
+      'make': 'Toyota',
+      'model': 'Camry',
+      'body_type': 'sedan',
+      'trim': '2.5 AT',
+      'badge_name': '2.5 AT',
+      'full_name': 'Toyota Camry 2.5 AT',
+      'base_city_fuel_rate_l100km': 9.2,
+      'curb_weight_kg': 1615.0,
+      'engine_displacement_l': 2.5,
+      'drivetrain_type': 'FWD',
+      'transmission_type': 'AT',
+    },
+  ],
+  'total': 3,
+};
+
+/// In-memory stand-in: widget tests must not open SQLite, whose internal
+/// timers collide with the widget-test fake clock. Persistence itself is
+/// covered separately by the repository unit test.
+class _FakeVehicleRepository extends VehicleRepository {
+  final List<ManualVehicleInput> manualSaves = [];
+  final List<RegistryVehicleSelection> registrySaves = [];
+  final bool failServer;
+  RecordingVehicleRow? row;
+
+  _FakeVehicleRepository({this.failServer = false})
+    : super(
+        AppDatabase(customDbPath: ':memory:'),
+        profileApi: null,
+        recordingsApi: null,
+      );
+
+  @override
+  Future<RecordingVehicleRow?> getVehicle(String userId) async => row;
+
+  @override
+  Future<RecordingVehicleRow> saveManualVehicle(
+    String userId,
+    ManualVehicleInput input,
+  ) async {
+    manualSaves.add(input);
+    return _persist(userId, 'custom_abc123', input.name);
+  }
+
+  @override
+  Future<RecordingVehicleRow> saveRegistryVehicle(
+    String userId,
+    RegistryVehicleSelection selection,
+  ) async {
+    registrySaves.add(selection);
+    return _persist(userId, selection.trimId, selection.fullName);
+  }
+
+  Future<RecordingVehicleRow> _persist(
+    String userId,
+    String carId,
+    String displayName,
+  ) async {
+    if (failServer) {
+      throw const VehicleSaveException(
+        'Автомобиль сохранён на устройстве, но сервер недоступен. '
+        'Данные отправятся позже.',
+      );
+    }
+    return row = RecordingVehicleRow(
+      userId: userId,
+      vehicleId: carId,
+      displayName: displayName,
+      createdAt: 1,
+      updatedAt: 1,
+    );
+  }
+}
+
+/// Records pops so the tests can prove navigation happens only after saving.
+class _PopObserver extends NavigatorObserver {
+  int pops = 0;
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    pops++;
+    super.didPop(route, previousRoute);
+  }
+}
+
+void main() {
+  late _FakeVehicleRepository repository;
+  late _PopObserver observer;
+
+  setUp(() {
+    repository = _FakeVehicleRepository();
+    observer = _PopObserver();
+  });
+
+  late GoRouter router;
+
+  /// The router starts on a placeholder route so `/garage` sits on the stack
+  /// and can actually be popped — the initial route cannot.
+  Widget build({Object? catalogError, VehicleRepository? repo}) {
+    router = GoRouter(
+      initialLocation: '/',
+      observers: [observer],
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, state) => const Scaffold(body: Text('dashboard')),
+        ),
+        GoRoute(
+          path: '/garage',
+          builder: (context, state) => const GaragePage(),
+        ),
+      ],
+    );
+    return ProviderScope(
+      overrides: [
+        authProvider.overrideWith(_FakeAuthNotifier.new),
+        vehicleRepositoryProvider.overrideWith(
+          (ref) async => repo ?? repository,
+        ),
+        vehicleCatalogProvider.overrideWith((ref) async {
+          if (catalogError != null) throw catalogError;
+          return VehicleCatalog.fromJson(
+            Map<String, dynamic>.from(_catalogJson),
+          );
+        }),
+        vehicleDisplayProvider.overrideWith(
+          (ref, userId) async => const VehicleProfileSnapshot(
+            userId: 'test_user',
+            carId: 'trim_jolion_15t_4wd',
+            carName: 'Haval Jolion 1.5T 4WD',
+            fuelConsumptionL100Km: 7.5,
+          ),
+        ),
+      ],
+      child: MaterialApp.router(
+        theme: AppTheme.buildTheme(),
+        routerConfig: router,
+      ),
+    );
+  }
+
+  /// Pump the app then open the garage the way the dashboard does.
+  Future<void> openGarage(
+    WidgetTester tester, {
+    Object? catalogError,
+    VehicleRepository? repo,
+  }) async {
+    await tester.pumpWidget(build(catalogError: catalogError, repo: repo));
+    await tester.pumpAndSettle();
+    router.push('/garage');
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapSave(WidgetTester tester) async {
+    final saveButton = find.text('Сохранить автомобиль');
+    await tester.ensureVisible(saveButton);
+    await tester.pump();
+    await tester.tap(saveButton);
+    await tester.pump();
+    // Let the save futures resolve and the route transition finish.
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('loads the live catalog from the API', (tester) async {
+    await openGarage(tester);
+
+    expect(find.text('Из реестра'), findsOneWidget);
+    expect(find.text('Марка'), findsOneWidget);
+    // Make, model and trim default to the first registry entry.
+    expect(find.text('Haval'), findsOneWidget);
+    expect(find.text('Jolion'), findsOneWidget);
+    expect(find.text('1.5T 4WD'), findsOneWidget);
+    // The passport rate is offered as a hint, not hardcoded into the field.
+    expect(find.text('Из паспорта: 8,5'), findsOneWidget);
+  });
+
+  testWidgets('changing make resets model and trim to new registry entries', (
+    tester,
+  ) async {
+    await openGarage(tester);
+
+    await tester.tap(find.text('Haval'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Toyota').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Camry'), findsOneWidget);
+    expect(find.text('2.5 AT'), findsOneWidget);
+    expect(find.text('Jolion'), findsNothing);
+    expect(find.text('1.5T 4WD'), findsNothing);
+  });
+
+  testWidgets('changing model resets the trim to that model', (tester) async {
+    await openGarage(tester);
+
+    await tester.tap(find.text('1.5T 4WD'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1.5T 2WD').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('1.5T 2WD'), findsOneWidget);
+    expect(find.text('1.5T 4WD'), findsNothing);
+  });
+
+  testWidgets('shows an error and a retry when the catalog fails', (
+    tester,
+  ) async {
+    await openGarage(tester, catalogError: StateError('offline'));
+
+    expect(find.textContaining('Каталог сейчас недоступен'), findsOneWidget);
+    expect(find.text('Повторить'), findsOneWidget);
+  });
+
+  testWidgets('manual tab submits the CustomVehicleInput payload', (
+    tester,
+  ) async {
+    await openGarage(tester);
+
+    await tester.tap(find.text('Вручную'));
+    await tester.pumpAndSettle();
+
+    final nameField = find.widgetWithText(TextField, '1–12 символов');
+    final fuelField = find.widgetWithText(TextField, 'Из паспорта автомобиля');
+    await tester.ensureVisible(nameField);
+    await tester.enterText(nameField, 'Моя ласточка');
+    await tester.ensureVisible(fuelField);
+    await tester.enterText(fuelField, '9.4');
+    await tester.pumpAndSettle();
+
+    await tapSave(tester);
+
+    expect(repository.manualSaves, hasLength(1));
+    final saved = repository.manualSaves.single;
+    final payload = saved.toSynthesizePayload();
+    // Exactly the keys `CustomVehicleInput` declares — no timestamps, no extras.
+    expect(payload.keys.toSet(), {
+      'custom_name',
+      'body_type',
+      'transmission',
+      'drivetrain',
+      'fuel_type',
+      'curb_weight_kg',
+      'engine_displacement_l',
+      'is_turbo',
+    });
+    expect(saved.name, 'Моя ласточка');
+    expect(saved.bodyType, 'crossover');
+    expect(saved.massKg, 1600.0);
+    expect(saved.displacementL, 1.5);
+    expect(saved.fuelConsumptionL100Km, 9.4);
+  });
+
+  testWidgets('registry save posts the real catalog trim id', (tester) async {
+    await openGarage(tester);
+
+    final fuelField = find.widgetWithText(TextField, 'Из паспорта: 8,5');
+    await tester.ensureVisible(fuelField);
+    await tester.enterText(fuelField, '8.4');
+    await tester.pumpAndSettle();
+
+    await tapSave(tester);
+
+    expect(repository.registrySaves, hasLength(1));
+    final saved = repository.registrySaves.single;
+    // Navigation happens only after persistence finished.
+    expect(observer.pops, 1);
+    expect(saved.trimId, 'trim_jolion_15t_4wd');
+    expect(saved.fullName, 'Haval Jolion 1.5T 4WD');
+    expect(saved.fuelConsumptionL100Km, 8.4);
+    expect(saved.massKg, 1610.0);
+    expect(saved.displacementL, 1.5);
+  });
+
+  testWidgets('partial failure keeps the page open with a Russian error', (
+    tester,
+  ) async {
+    await openGarage(tester, repo: _FakeVehicleRepository(failServer: true));
+
+    final fuelField = find.widgetWithText(TextField, 'Из паспорта: 8,5');
+    await tester.ensureVisible(fuelField);
+    await tester.enterText(fuelField, '8.5');
+    await tester.pumpAndSettle();
+
+    await tapSave(tester);
+
+    expect(
+      find.textContaining('Автомобиль сохранён на устройстве'),
+      findsOneWidget,
+    );
+    // Navigation happens only after persistence finishes — still on the page.
+    expect(find.text('Сохранить автомобиль'), findsOneWidget);
+  });
+}
