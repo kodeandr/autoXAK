@@ -1,6 +1,6 @@
 # autoXAK (АвтоХАК) — Smartphone Telematics & Dynamic Twin Engine
 
-[![CI Tests](https://img.shields.io/badge/pytest-205%20passed-22c55e.svg)](https://github.com/kodeandr/autoXAK/actions)
+[![CI Tests](https://img.shields.io/badge/pytest-274%20passed-22c55e.svg)](https://github.com/kodeandr/autoXAK/actions)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.109-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
@@ -127,7 +127,7 @@
 | № | Эксперимент | Исходные данные | Метрика / Результат | Роль в проекте |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | **Реконструкция VED и H1b (LOVO)** | 54 недельных CSV, 232 932 окна, 184 авто; 28 тестовых авто, 1 912 фрагментов ≥ 60 с и ≥ 90 % покрытия | WAPE по фрагментам: физика $11{,}6038\%$, CatBoost $9{,}6103\%$, гибрид $10{,}5460\%$ — **полностью совпадает с `provenance.json`**. LOVO-калибровка: агрегированный WAPE $8{,}59\% \to 8{,}79\%$ | Реконструирована вся цепочка обучения. Глобальный скаляр $k_i$ **не** снижает ошибку; H1b (< 5 % по каждому авто) **не подтверждена** |
-| **2** | **Полевой аудит OBD-II** | 3 реальных лога Car Scanner, 43,653 км, 101,6 мин | Сглаживание Баттерворта улучшает корреляцию с индикатором нагрузки RPM × Load на всех 3 заездах ($r$: $0{,}633 \to 0{,}650$; $0{,}608 \to 0{,}624$; $0{,}616 \to 0{,}634$) | Проверена DSP-абеляция на реальных данных; `Calculated instant fuel consumption` равен нулю во всех строках |
+| **2** | **Полевой аудит OBD-II** | 3 реальных лога Car Scanner, 43,653 км, 101,6 мин | Сглаживание Баттерворта улучшает корреляцию с индикатором нагрузки RPM × Load на всех 3 заездах ($r$: $0{,}633 \to 0{,}650$; $0{,}608 \to 0{,}624$; $0{,}616 \to 0{,}634$) | Проверена DSP-абляция на реальных данных; `Calculated instant fuel consumption` равен нулю во всех строках |
 | **3** | **Трибология WearEngine** | Те же 3 реальных заезда, кинетика Аррениуса | Экономия масла $2{,}50$–$18{,}67\text{ ₽}$ (среднее $10{,}88\text{ ₽}$) против топлива $11{,}73$–$14{,}88\text{ ₽}$ | Масло и топливо одного порядка (отношение $1{,}0$–$1{,}3\times$). Пивот обоснован продуктово, а не числом |
 | **4** | **4 типа силовой установки** | Записанная траектория 30,02 км (реальный лог) | Бензин $5{,}83$ л/100 км; дизель $4{,}10$; HEV $3{,}44$; BEV $12{,}41$ кВт·ч/100 км | Сценарное сравнение на одной траектории, **не** внешняя валидация дизеля/HEV/BEV |
 | **5** | **Быстродействие DSP** | Чанк 60 с (3 000 отсчётов при 50 Гц) | p50 $0{,}185\text{ мс}$, p95 $0{,}237\text{ мс}$ (SLA $< 50\text{ мс}$) | Замер только DSP-ядра; сеть и БД не входят |
@@ -271,7 +271,7 @@ docker compose exec api python scripts/run_all_experiments.py
 
 ---
 
-## 📡 Интективная спецификация REST API
+## 📡 Интерактивная спецификация REST API
 
 Интерактивная документация Swagger UI доступна по адресу: `https://autoxak.ru/docs` (или `https://localhost:8000/docs`).
 

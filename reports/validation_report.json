@@ -25,7 +25,7 @@
       "idle_share_percent": 43.8179,
       "coolant_start_c": 92.0,
       "coolant_max_c": 108.0,
-      "coolant_end_c": NaN,
+      "coolant_end_c": 107.0,
       "fuel_consumption_nonzero_rows": 0,
       "grid_points": 1934
     },
@@ -40,7 +40,7 @@
       "idle_share_percent": 44.385,
       "coolant_start_c": 33.0,
       "coolant_max_c": 96.0,
-      "coolant_end_c": NaN,
+      "coolant_end_c": 89.0,
       "fuel_consumption_nonzero_rows": 0,
       "grid_points": 749
     },
@@ -55,7 +55,7 @@
       "idle_share_percent": 25.9953,
       "coolant_start_c": 71.0,
       "coolant_max_c": 103.0,
-      "coolant_end_c": NaN,
+      "coolant_end_c": 103.0,
       "fuel_consumption_nonzero_rows": 0,
       "grid_points": 3417
     }

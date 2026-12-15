@@ -158,6 +158,9 @@ def summarize_trip(trip: Trip) -> dict:
     moving = speed[np.isfinite(speed)]
     mean_speed = float(moving.mean()) if len(moving) else float("nan")
     fuel_nonzero = int(np.count_nonzero(np.nan_to_num(fuel_rate)))
+    # The grid's last point can fall past the coolant channel's last sample, so the
+    # end-of-trip value is the last *finite* sample, not the last grid cell.
+    finite_coolant = coolant[np.isfinite(coolant)]
 
     return {
         "file": trip.path.name,
@@ -168,9 +171,9 @@ def summarize_trip(trip: Trip) -> dict:
         "max_speed_kmh": round(max_speed, 4),
         "mean_speed_kmh": round(mean_speed, 4),
         "idle_share_percent": round(time_weighted_idle_share(grid), 4),
-        "coolant_start_c": float(coolant[0]) if len(coolant) else float("nan"),
+        "coolant_start_c": float(finite_coolant[0]) if len(finite_coolant) else None,
         "coolant_max_c": float(np.nanmax(coolant)) if np.isfinite(coolant).any() else float("nan"),
-        "coolant_end_c": float(coolant[-1]) if len(coolant) else float("nan"),
+        "coolant_end_c": float(finite_coolant[-1]) if len(finite_coolant) else None,
         "fuel_consumption_nonzero_rows": fuel_nonzero,
         "grid_points": int(len(grid)),
     }
@@ -273,7 +276,8 @@ def main() -> int:
         ],
     }
     report_path = REPORTS / "validation_report.json"
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
     print("=== OBD-II field audit (real logs) ===")
     for item in summaries:
