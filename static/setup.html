@@ -846,10 +846,6 @@
         return { label: label || raw, meta };
     }
 
-    function cleanTrimBadge(rawBadge, makeName, modelName) {
-        return splitTrimMetadata(rawBadge, makeName, modelName).label;
-    }
-
     // ---------------- ЗАГРУЗКА И ПАРСИНГ КАТАЛОГА ----------------
     function normalizeCatalogData(raw) {
         const items = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.catalog) ? raw.catalog : []);
