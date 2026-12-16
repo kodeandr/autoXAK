@@ -1,21 +1,150 @@
 {
-  "experiment": "OBD_Field_Validation_Urban_Trip",
-  "trip_metrics": {
-    "date": "2026-10-30",
-    "distance_km": 30.02,
-    "duration_minutes": 56.93,
-    "total_telemetry_slices": 25503,
-    "max_speed_kmh": 101.2,
-    "average_speed_kmh": 31.64,
-    "idle_traffic_jam_ratio_percent": 25.9
+  "experiment": "OBD_Field_Validation_All_Trips",
+  "source": "real Car Scanner OBD-II logs in data/obd_field",
+  "processing": {
+    "pid_match": "exact df['PID'] == '<name>' (no substring match)",
+    "resampling": "linear interpolation onto a uniform 1.0 s grid per trip",
+    "idle_threshold_kmh": 1.5,
+    "idle_weighting": "time-weighted on the uniform grid"
   },
-  "validation_results": {
-    "pearson_correlation_r": 0.9988,
-    "p_value": 0.0,
-    "hours_reference_obd_hours": 0.20821,
-    "hours_model_v1_hours": 0.16502,
-    "scale_shift_percent": 20.74,
-    "root_cause": "Automatic transmission torque converter slip in traffic jams at 1st-2nd gears.",
-    "product_pivot": "Exclude indirect engine hours / oil wear from B2C MVP UI in favor of fuel."
-  }
+  "totals": {
+    "trips": 3,
+    "rows": 529735,
+    "distance_km": 43.653,
+    "duration_min": 101.6009
+  },
+  "trips": [
+    {
+      "file": "2026-09-13 19-37-51.csv",
+      "rows": 168244,
+      "unique_seconds": 14645,
+      "duration_min": 32.2131,
+      "distance_km": 10.7815,
+      "max_speed_kmh": 84.0,
+      "mean_speed_kmh": 20.0825,
+      "idle_share_percent": 43.8179,
+      "coolant_start_c": 92.0,
+      "coolant_max_c": 108.0,
+      "coolant_end_c": 107.0,
+      "fuel_consumption_nonzero_rows": 0,
+      "grid_points": 1934
+    },
+    {
+      "file": "2026-10-03 16-37-05.csv",
+      "rows": 62332,
+      "unique_seconds": 5442,
+      "duration_min": 12.4616,
+      "distance_km": 2.8553,
+      "max_speed_kmh": 87.0,
+      "mean_speed_kmh": 13.7452,
+      "idle_share_percent": 44.385,
+      "coolant_start_c": 33.0,
+      "coolant_max_c": 96.0,
+      "coolant_end_c": 89.0,
+      "fuel_consumption_nonzero_rows": 0,
+      "grid_points": 749
+    },
+    {
+      "file": "2026-10-30 07-10-44.csv",
+      "rows": 299159,
+      "unique_seconds": 25672,
+      "duration_min": 56.9262,
+      "distance_km": 30.0162,
+      "max_speed_kmh": 101.0,
+      "mean_speed_kmh": 31.634,
+      "idle_share_percent": 25.9953,
+      "coolant_start_c": 71.0,
+      "coolant_max_c": 103.0,
+      "coolant_end_c": 103.0,
+      "fuel_consumption_nonzero_rows": 0,
+      "grid_points": 3417
+    }
+  ],
+  "dsp_ablation": {
+    "2026-09-13 19-37-51": {
+      "available": true,
+      "grid_s": 1.0,
+      "butter_order": 4,
+      "effective_order_zero_phase": 8,
+      "cutoff_hz": 0.225,
+      "filter": "scipy.signal.butter + filtfilt (zero-phase)",
+      "load_proxy": "RPM * Calculated engine load (indirect load indicator, NOT mechanical power)",
+      "raw_accel": {
+        "pearson_r": 0.633188109164538,
+        "pearson_p": 5.309645642388991e-217,
+        "spearman_r": 0.6986838341014243,
+        "n": 1932
+      },
+      "filtered_accel": {
+        "pearson_r": 0.6502041822318929,
+        "pearson_p": 1.4148641676455034e-232,
+        "spearman_r": 0.6593781492249068,
+        "n": 1932
+      },
+      "power_proxy_vs_load": {
+        "pearson_r": 0.9024903791092466,
+        "pearson_p": 0.0,
+        "spearman_r": 0.6962983451015686,
+        "n": 1932
+      }
+    },
+    "2026-10-03 16-37-05": {
+      "available": true,
+      "grid_s": 1.0,
+      "butter_order": 4,
+      "effective_order_zero_phase": 8,
+      "cutoff_hz": 0.225,
+      "filter": "scipy.signal.butter + filtfilt (zero-phase)",
+      "load_proxy": "RPM * Calculated engine load (indirect load indicator, NOT mechanical power)",
+      "raw_accel": {
+        "pearson_r": 0.607535029821893,
+        "pearson_p": 1.4681068763032416e-76,
+        "spearman_r": 0.6699210629531396,
+        "n": 747
+      },
+      "filtered_accel": {
+        "pearson_r": 0.6238145782043059,
+        "pearson_p": 8.546845557697284e-82,
+        "spearman_r": 0.6637167308571972,
+        "n": 747
+      },
+      "power_proxy_vs_load": {
+        "pearson_r": 0.9298078582466053,
+        "pearson_p": 0.0,
+        "spearman_r": 0.7520857180469103,
+        "n": 747
+      }
+    },
+    "2026-10-30 07-10-44": {
+      "available": true,
+      "grid_s": 1.0,
+      "butter_order": 4,
+      "effective_order_zero_phase": 8,
+      "cutoff_hz": 0.225,
+      "filter": "scipy.signal.butter + filtfilt (zero-phase)",
+      "load_proxy": "RPM * Calculated engine load (indirect load indicator, NOT mechanical power)",
+      "raw_accel": {
+        "pearson_r": 0.6161312341760214,
+        "pearson_p": 0.0,
+        "spearman_r": 0.7006669631244664,
+        "n": 3415
+      },
+      "filtered_accel": {
+        "pearson_r": 0.6341066000509497,
+        "pearson_p": 0.0,
+        "spearman_r": 0.6990430457161101,
+        "n": 3415
+      },
+      "power_proxy_vs_load": {
+        "pearson_r": 0.8792027783858045,
+        "pearson_p": 0.0,
+        "spearman_r": 0.7168188534937858,
+        "n": 3415
+      }
+    }
+  },
+  "notes": [
+    "Calculated instant fuel consumption is zero on every row of every log; fuel economy is therefore NOT derived from that channel.",
+    "RPM * Load is an indirect load indicator, not mechanical power."
+  ]
 }

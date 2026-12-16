@@ -1,39 +1,59 @@
+"""Run the real-data research experiments that back the NIR 3 evidence base.
+
+The legacy synthetic benches (``exp1`` VED simulation, ``exp4`` calibration stand) are
+archived in ``scripts/archive`` and deliberately excluded. Each experiment here reads
+only the real inputs in ``data/ved_raw`` and ``data/obd_field``.
+
+Usage (from the repository root)::
+
+    .venv/Scripts/python.exe scripts/run_all_experiments.py
+
+The VED verification needs the unpacked corpus and takes several minutes on a warm
+cache; it is skipped with a clear message when ``data/ved_raw/unpacked`` is missing.
 """
-autoXAK — Сводный запуск всех 5 исследовательских экспериментов
-магистерской диссертации НИР 3 (МФТИ, профиль ДИП — Коробов Д. А.).
-"""
-import os
+from __future__ import annotations
+
+import subprocess
 import sys
-from exp1_ved_benchmark import run_ved_benchmark
-from exp2_obd_field_audit import run_obd_audit
-from exp3_wearengine_tribology import run_wearengine_simulation
-from exp4_calibration_iterations import run_calibration_benchmark
-from exp5_dsp_performance import run_dsp_benchmark
+from pathlib import Path
 
-def main():
-    print("=" * 80)
-    print("autoXAK: ЗАПУСК ПОЛНОГО КОМПЛЕКСА ИССЛЕДОВАТЕЛЬСКИХ ЭКСПЕРИМЕНТОВ НИР 3")
-    print("=" * 80)
+ROOT = Path(__file__).resolve().parent.parent
+PYTHON = sys.executable
 
-    output_dir = "reports"
-    os.makedirs(output_dir, exist_ok=True)
 
-    r1 = run_ved_benchmark(output_dir)
-    r2 = run_obd_audit("2026-10-30 07-10-44.csv", output_dir)
-    r3 = run_wearengine_simulation(output_dir)
-    r4 = run_calibration_benchmark(output_dir)
-    r5 = run_dsp_benchmark(output_dir)
+def run(script: Path) -> bool:
+    print(f"\n{'=' * 78}\n>>> {script.relative_to(ROOT)}\n{'=' * 78}", flush=True)
+    if not script.exists():
+        print(f"[SKIP] missing {script}", flush=True)
+        return False
+    result = subprocess.run([PYTHON, str(script)], cwd=ROOT)
+    if result.returncode != 0:
+        print(f"[FAIL] {script.name} exited with {result.returncode}", flush=True)
+        return False
+    return True
 
-    print("\n" + "=" * 80)
-    print("ИТОГОВАЯ СВОДКА ЭКСПЕРИМЕНТАЛЬНЫХ РЕЗУЛЬТАТОВ (ДЛЯ ОТЧЕТА И ВСТАВКИ В ВКРС):")
-    print("=" * 80)
-    print(f"1. VED Корпус (28 авто, 1912 поездок):   WAPE = {r1['metrics']['point_wape_percent']}% | Верхняя 95% ДИ = {r1['metrics']['upper_95_bootstrap_ci_percent']}% -> H1 отвергнута (Baseline для CatBoost)")
-    print(f"2. Полевой аудит OBD-II (30.02 км):      Корреляция r = {r2['validation_results']['pearson_correlation_r']} | Сдвиг наработки в пробках = {r2['validation_results']['scale_shift_percent']}%")
-    print(f"3. WearEngine (Кинетика Аррениуса):      Экономия масла = {r3['economic_comparison']['oil_wear_savings_rub']} ₽ против {r3['economic_comparison']['fuel_savings_rub']} ₽ топлива -> Обоснован пивот")
-    print(f"4. Калибровка алгоритма:                 Итерация 1 = {r4['iteration_1_baseline_heuristic']['mape_percent']}% -> Итерация 2 (знаковый тяговый баланс) = {r4['iteration_2_calibrated_physics']['stand_mape_percent']}%")
-    print(f"5. Быстродействие и DSP:                 Чанк 60 с = {r5['performance_chunk_processing']['processing_time_ms']} мс (SLA < 50 мс) | Сжатие RDP = {r5['rdp_compression']['compression_ratio_percent']}%")
-    print("=" * 80)
-    print(f"Все артефакты и JSON-отчеты успешно сохранены в папку: ./{output_dir}/\n")
+
+def main() -> int:
+    print("autoXAK: real-data experiment suite for NIR 3")
+    results = {}
+
+    if (ROOT / "data" / "ved_raw" / "unpacked").is_dir():
+        results["VED / H1b LOVO"] = run(ROOT / "scripts" / "verify_h1b_lovo.py")
+    else:
+        print("[SKIP] data/ved_raw/unpacked is missing; run the VED extraction first.")
+        results["VED / H1b LOVO"] = False
+
+    results["OBD-II field audit"] = run(ROOT / "scripts" / "exp2_obd_field_audit.py")
+    results["WearEngine tribology"] = run(ROOT / "scripts" / "exp3_wearengine_tribology.py")
+    results["DSP performance"] = run(ROOT / "scripts" / "exp5_dsp_performance.py")
+    results["Powertrain scenario"] = run(ROOT / "research" / "powertrain_models.py")
+
+    print(f"\n{'=' * 78}\nSUMMARY\n{'=' * 78}")
+    for name, ok in results.items():
+        print(f"  [{'OK' if ok else 'SKIP/FAIL'}] {name}")
+    print("\nArtifacts are in ./reports/\n")
+    return 0 if all(results.values()) else 1
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

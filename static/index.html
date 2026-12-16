@@ -1015,7 +1015,7 @@
 
             <div class="summary-big-amount" id="sum-savings-rub">+0.00 ₽</div>
             <div class="summary-sub-caption">
-                Расчётная экономия на топливе<br>относительно базового лихача
+                Расчётная разница затрат<br>на топливо относительно<br>модельного сценария
             </div>
 
             <!-- Баннер отсутствия связи (показывается при оффлайне) -->
@@ -1751,7 +1751,7 @@
         value('sum-distance',result.distance_km,formatDistance);value('sum-duration',result.duration_seconds,formatDurationHoursMins);
         value('sum-smooth',result.smooth_score,n=>`${n}/100`);
         document.querySelector('#summary-modal .trophy-text').textContent=pending?'Ожидает синхронизации':'Оценка сохранена';
-        document.querySelector('#summary-modal .summary-sub-caption').textContent='Расчётная экономия на топливе относительно базового лихача';
+        document.querySelector('#summary-modal .summary-sub-caption').textContent='Расчётная разница затрат на топливо относительно модельного сценария';
         document.getElementById('sum-offline-banner').textContent='Поездка синхронизируется при появлении сети. Итог будет уточнён.';
         document.getElementById('sum-offline-banner').classList.toggle('visible',pending);
         document.getElementById('summary-modal').classList.add('active');

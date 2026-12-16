@@ -1,20 +1,82 @@
 {
   "experiment": "WearEngine_Tribology_Versus_Fuel_Economic_Audit",
+  "source": "real Car Scanner OBD-II logs in data/obd_field",
   "arrhenius_parameters": {
     "activation_energy_J_per_mol": 106170.0,
+    "gas_constant": 8.314,
     "nominal_temp_C": 95.0,
     "aggressive_temp_C": 110.0,
-    "oxidation_rate_multiplier": 3.888
+    "oxidation_rate_multiplier": 3.8883
   },
-  "zddp_parameters": {
-    "shear_acceleration_factor": 1.35
+  "scenario_parameters": {
+    "zddp_shear_factor": 1.35,
+    "zddp_note": "scenario sensitivity parameter, not a measured value",
+    "oil_service_interval_h": 250.0,
+    "oil_replacement_cost_rub": 9500.0,
+    "baseline_l_per_100km": 8.5,
+    "aggressive_l_per_100km": 9.8,
+    "fuel_price_low_rub_per_l": 62.0,
+    "fuel_price_high_rub_per_l": 78.68
   },
-  "economic_comparison": {
-    "trip_duration_min": 28.5,
-    "trip_distance_km": 14.2,
-    "oil_wear_savings_rub": 5.66,
-    "fuel_savings_rub": 11.54,
-    "ratio_fuel_to_oil_impact": 2.0
+  "trips": [
+    {
+      "file": "2026-09-13 19-37-51.csv",
+      "duration_h": 0.5372222222222223,
+      "hot_hours": 0.5369444444444444,
+      "hot_fraction": 0.999482936918304,
+      "distance_km": 10.781470534444459,
+      "coolant_max_c": 108.0,
+      "oil_cost_calm_rub": 20.4039,
+      "oil_cost_aggressive_rub": 31.8686,
+      "oil_wear_savings_rub": 11.4648,
+      "fuel_savings_low_price_rub": 8.6899,
+      "fuel_savings_high_price_rub": 11.0277,
+      "ratio_fuel_to_oil_low": 0.758,
+      "ratio_fuel_to_oil_high": 0.962
+    },
+    {
+      "file": "2026-10-03 16-37-05.csv",
+      "duration_h": 0.20805555555555555,
+      "hot_hours": 0.11694444444444443,
+      "hot_fraction": 0.562082777036048,
+      "distance_km": 2.8553205472777727,
+      "coolant_max_c": 96.0,
+      "oil_cost_calm_rub": 4.4439,
+      "oil_cost_aggressive_rub": 6.9409,
+      "oil_wear_savings_rub": 2.497,
+      "fuel_savings_low_price_rub": 2.3014,
+      "fuel_savings_high_price_rub": 2.9205,
+      "ratio_fuel_to_oil_low": 0.922,
+      "ratio_fuel_to_oil_high": 1.17
+    },
+    {
+      "file": "2026-10-30 07-10-44.csv",
+      "duration_h": 0.9491666666666667,
+      "hot_hours": 0.8741666666666666,
+      "hot_fraction": 0.9209833187006146,
+      "distance_km": 30.016180601138892,
+      "coolant_max_c": 103.0,
+      "oil_cost_calm_rub": 33.2183,
+      "oil_cost_aggressive_rub": 51.8834,
+      "oil_wear_savings_rub": 18.6651,
+      "fuel_savings_low_price_rub": 24.193,
+      "fuel_savings_high_price_rub": 30.7018,
+      "ratio_fuel_to_oil_low": 1.296,
+      "ratio_fuel_to_oil_high": 1.645
+    }
+  ],
+  "summary": {
+    "trips": 3,
+    "total_distance_km": 43.653,
+    "total_hot_hours": 1.5281,
+    "oil_wear_savings_rub_min": 2.497,
+    "oil_wear_savings_rub_max": 18.6651,
+    "oil_wear_savings_rub_mean": 10.8756,
+    "fuel_savings_low_rub_mean": 11.7281,
+    "fuel_savings_high_rub_mean": 14.8833,
+    "ratio_fuel_to_oil_mean_low": 0.992,
+    "ratio_fuel_to_oil_mean_high": 1.259
   },
-  "architectural_pivot_decision": "Oil savings value (~1.4 RUB) is negligible and creates UI noise for private drivers. Oil wear excluded from B2C MVP display; focus shifted to Fuel Savings (RUB). WearEngine preserved in backend core for B2B fleet telemetry (Horizon 2)."
+  "architectural_pivot_decision": "On the three real trips the oil-wear saving and the fuel delta are of the same order of magnitude (fuel/oil ratio about 1.0-1.6x). The legacy claim that oil wear is negligible is therefore NOT supported by real data. Keeping oil wear out of the B2C summary is a product/UX decision, not a numerical necessity; the WearEngine model remains in the backend for B2B fleet telemetry.",
+  "legacy_conflict_resolution": "The legacy report quoted an oil saving of 5.66 RUB in one field and 1.47 RUB in another for a hardcoded 14.2 km / 28.5 min trip. Both figures are superseded by the per-trip values computed here from the three real trips, which are internally consistent and traceable to the input logs."
 }

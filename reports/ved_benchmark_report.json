@@ -2,20 +2,34 @@
   "experiment": "VED_Baseline_Verification",
   "sample": {
     "vehicles_count": 28,
-    "trips_count": 1912,
+    "fragments_count": 1912,
+    "windows_count": 34565,
     "dataset_origin": "Vehicle Energy Dataset (Oh et al., IEEE T-ITS 2022)",
-    "split_method": "Group Split by VehicleId (Roberts et al., 2017)"
+    "split_method": "Group Split by VehicleId (Roberts et al., 2017)",
+    "source": "real unpacked VED corpus, recomputed by scripts/verify_h1b_lovo.py"
   },
   "model_parameters": {
-    "theta_E_L_per_MJ": 0.1239,
-    "theta_T_L_per_hour": 1.514
+    "theta_E_L_per_MJ": 0.12389060037940487,
+    "theta_T_L_per_hour": 1.5140490497934231
   },
   "metrics": {
-    "point_wape_percent": 11.6038,
-    "upper_95_bootstrap_ci_percent": 12.19,
-    "lower_95_bootstrap_ci_percent": 10.88,
+    "fragment_wape_pct": {
+      "physics": 11.6038,
+      "catboost": 9.6103,
+      "hybrid": 10.546
+    },
+    "provenance_wape_pct": {
+      "physics": 11.6038,
+      "catboost": 9.6103,
+      "hybrid": 10.546
+    },
+    "aggregate_wape_raw_pct": 8.5945,
+    "aggregate_wape_lovo_pct": 8.7904,
+    "lovo_relative_reduction_pct": -2.2793,
+    "fragment_wape_raw_pct": 11.6038,
+    "fragment_wape_lovo_pct": 11.5044,
     "threshold_percent": 10.0,
     "h1_confirmed": false,
-    "verdict": "H1 rejected, H0 not rejected (Pure physical model WAPE >= 10% on unseen cars). Serves as Baseline for CatBoost (9.61%)."
+    "h1_verdict": "H1 (physics fragment WAPE < 10%) rejected: the calibrated physics baseline exceeds the 10% threshold on unseen cars."
   }
 }

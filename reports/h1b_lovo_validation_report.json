@@ -1,0 +1,690 @@
+{
+  "experiment": "H1b_LOVO_Real_VED_Verification",
+  "hypothesis": "H1b: global multiplicative calibration (LOVO) brings aggregate WAPE of the physics baseline below 5% on held-out VED vehicles, and the residual bias is within the equivalence bounds of +/-2% and +/-3%.",
+  "generated_by": "scripts/verify_h1b_lovo.py",
+  "model_version": "ved-gasoline-hybrid-2026-10-18-v1",
+  "reproduction": {
+    "source": "real unpacked VED corpus (54 weekly CSVs)",
+    "files": 54,
+    "counts": {
+      "all_dynamic_rows": 22436808,
+      "eligible_rows": 12607348,
+      "duplicate_timestamps_removed": 0,
+      "recorded_fragments": 18140,
+      "raw_intervals": 12589208,
+      "intervals_over_10s": 1218,
+      "intervals_under_1s": 8670183,
+      "candidate_windows": 321136,
+      "rejected_motion_windows": 17393,
+      "rejected_label_windows": 82331
+    },
+    "label_source_seconds": {
+      "oem_fuel_rate": 0.0,
+      "maf_full_trim": 5590264.0,
+      "maf_partial_trim": 499003.0,
+      "maf_no_trim": 750561.0
+    },
+    "label_conversion": {
+      "afr": 14.08,
+      "density_g_l": 745.0,
+      "formula": "MAF[g/s] * (1 + STFT/100 + LTFT/100) / AFR / density * 3600"
+    },
+    "constants": {
+      "max_gap_s": 10.0,
+      "crr": 0.012,
+      "cda_m2": 0.65,
+      "rho_air": 1.225,
+      "gravity": 9.80665
+    },
+    "split_reproduced_from_model_card": {
+      "train": true,
+      "validation": true,
+      "test": true
+    },
+    "split_vehicles": {
+      "train": 130,
+      "validation": 25,
+      "test": 29
+    },
+    "physics_coefficients_card": [
+      0.12389060037940487,
+      1.5140490497934231
+    ],
+    "physics_coefficients_refit_train": [
+      0.12389060037940491,
+      1.5140490497934282
+    ],
+    "physics_coefficient_max_drift": 5.10702591327572e-15,
+    "windows": {
+      "train": 166664,
+      "validation": 31703,
+      "test": 34565
+    },
+    "catboost_inference": {
+      "validation": {
+        "windows": 31703,
+        "direct_negative_clipped": 0,
+        "hybrid_negative_clipped": 0
+      },
+      "test": {
+        "windows": 34565,
+        "direct_negative_clipped": 0,
+        "hybrid_negative_clipped": 0
+      }
+    },
+    "fragment_filter": {
+      "min_coverage": 0.9,
+      "min_duration_s": 60.0
+    }
+  },
+  "fragment_level_metrics": {
+    "test": {
+      "fragments": 1912,
+      "vehicles": 28,
+      "models": {
+        "physics": {
+          "n": 1912,
+          "mae_l": 0.05639452485275174,
+          "rmse_l": 0.09417752454209682,
+          "bias_l": 0.014587325693643294,
+          "wape_pct": 11.603758730608668
+        },
+        "catboost": {
+          "n": 1912,
+          "mae_l": 0.04670643747603869,
+          "rmse_l": 0.07474602941340376,
+          "bias_l": -0.006748082402973849,
+          "wape_pct": 9.610334213353456
+        },
+        "hybrid": {
+          "n": 1912,
+          "mae_l": 0.051253594182993016,
+          "rmse_l": 0.08430044208943174,
+          "bias_l": 0.00838698411420411,
+          "wape_pct": 10.545958894570932
+        }
+      }
+    },
+    "validation": {
+      "fragments": 1794,
+      "vehicles": 25,
+      "models": {
+        "physics": {
+          "n": 1794,
+          "mae_l": 0.06623586286971327,
+          "rmse_l": 0.09140582431572893,
+          "bias_l": 0.014988414601533554,
+          "wape_pct": 13.191188560224084
+        },
+        "catboost": {
+          "n": 1794,
+          "mae_l": 0.059406608932263606,
+          "rmse_l": 0.08849888981702565,
+          "bias_l": 0.01258741632626079,
+          "wape_pct": 11.83111000894513
+        },
+        "hybrid": {
+          "n": 1794,
+          "mae_l": 0.06424385510135806,
+          "rmse_l": 0.09024199295202295,
+          "bias_l": 0.015223426981616566,
+          "wape_pct": 12.794470695500381
+        }
+      }
+    },
+    "provenance_reproduction": {
+      "physics": {
+        "computed_pct": 11.6038,
+        "provenance_pct": 11.6038,
+        "delta_pp": -0.0,
+        "reproduced": true
+      },
+      "catboost": {
+        "computed_pct": 9.6103,
+        "provenance_pct": 9.6103,
+        "delta_pp": 0.0,
+        "reproduced": true
+      },
+      "hybrid": {
+        "computed_pct": 10.546,
+        "provenance_pct": 10.546,
+        "delta_pp": -0.0,
+        "reproduced": true
+      }
+    },
+    "all_models_reproduced": true
+  },
+  "lovo_calibration": {
+    "definition": "k_i = sum_{j != i} V_actual,j / sum_{j != i} V_pred,j over held-out test vehicles",
+    "vehicles": 28,
+    "aggregate_wape_raw_pct": 8.594467154852552,
+    "aggregate_wape_lovo_pct": 8.790361799486618,
+    "relative_reduction_pct": -2.279311109164707,
+    "fragment_wape_raw_pct": 11.603758730608668,
+    "fragment_wape_lovo_pct": 11.504447528464167,
+    "fragment_relative_reduction_pct": 0.8558537319682025,
+    "k_mean": 0.9709730607845701,
+    "k_min": 0.9605566019344521,
+    "k_max": 0.9928759771751211,
+    "k_std": 0.005387610040514466,
+    "median_signed_error_raw_pct": 0.28358492527147083,
+    "median_signed_error_lovo_pct": -2.8103666368441917,
+    "mean_signed_error_raw_pct": -1.9563699433868502,
+    "mean_signed_error_lovo_pct": -4.7646933944289875,
+    "abs_error_under_5pct_raw": 8,
+    "abs_error_under_5pct_lovo": 9,
+    "vehicles_over_5pct_raw": [
+      8,
+      120,
+      135,
+      154,
+      208,
+      234,
+      276,
+      282,
+      291,
+      300,
+      319,
+      359,
+      426,
+      460,
+      482,
+      490,
+      504,
+      507,
+      534,
+      597
+    ],
+    "vehicles_over_5pct_lovo": [
+      120,
+      135,
+      154,
+      176,
+      208,
+      234,
+      276,
+      282,
+      291,
+      300,
+      319,
+      426,
+      460,
+      482,
+      490,
+      504,
+      507,
+      534,
+      597
+    ],
+    "vehicles_worsened": [
+      {
+        "car_id": 120,
+        "abs_err_raw_pct": 44.7532,
+        "abs_err_lovo_pct": 46.4088
+      },
+      {
+        "car_id": 132,
+        "abs_err_raw_pct": 1.4405,
+        "abs_err_lovo_pct": 1.5847
+      },
+      {
+        "car_id": 147,
+        "abs_err_raw_pct": 1.4613,
+        "abs_err_lovo_pct": 1.5338
+      },
+      {
+        "car_id": 148,
+        "abs_err_raw_pct": 0.8437,
+        "abs_err_lovo_pct": 3.7513
+      },
+      {
+        "car_id": 176,
+        "abs_err_raw_pct": 3.585,
+        "abs_err_lovo_pct": 6.4692
+      },
+      {
+        "car_id": 185,
+        "abs_err_raw_pct": 0.2868,
+        "abs_err_lovo_pct": 3.4626
+      },
+      {
+        "car_id": 208,
+        "abs_err_raw_pct": 5.2407,
+        "abs_err_lovo_pct": 8.9784
+      },
+      {
+        "car_id": 234,
+        "abs_err_raw_pct": 27.3231,
+        "abs_err_lovo_pct": 29.8735
+      },
+      {
+        "car_id": 282,
+        "abs_err_raw_pct": 7.135,
+        "abs_err_lovo_pct": 10.0469
+      },
+      {
+        "car_id": 300,
+        "abs_err_raw_pct": 14.905,
+        "abs_err_lovo_pct": 17.4107
+      },
+      {
+        "car_id": 416,
+        "abs_err_raw_pct": 1.1305,
+        "abs_err_lovo_pct": 4.1081
+      },
+      {
+        "car_id": 460,
+        "abs_err_raw_pct": 13.108,
+        "abs_err_lovo_pct": 15.9318
+      },
+      {
+        "car_id": 482,
+        "abs_err_raw_pct": 14.688,
+        "abs_err_lovo_pct": 17.2835
+      },
+      {
+        "car_id": 490,
+        "abs_err_raw_pct": 15.1056,
+        "abs_err_lovo_pct": 18.1417
+      },
+      {
+        "car_id": 504,
+        "abs_err_raw_pct": 9.6193,
+        "abs_err_lovo_pct": 12.4851
+      },
+      {
+        "car_id": 534,
+        "abs_err_raw_pct": 6.4568,
+        "abs_err_lovo_pct": 9.2834
+      },
+      {
+        "car_id": 581,
+        "abs_err_raw_pct": 1.0921,
+        "abs_err_lovo_pct": 1.8681
+      },
+      {
+        "car_id": 608,
+        "abs_err_raw_pct": 0.854,
+        "abs_err_lovo_pct": 2.1581
+      }
+    ],
+    "per_vehicle": [
+      {
+        "car_id": 8,
+        "fuel_actual_l": 15.6434,
+        "fuel_pred_l": 16.4754,
+        "k": 0.9712338796602398,
+        "fuel_pred_calibrated_l": 16.001466660954314,
+        "rel_err_raw_pct": 5.318536890957214,
+        "rel_err_lovo_pct": 2.288931184744457
+      },
+      {
+        "car_id": 120,
+        "fuel_actual_l": 1.7058,
+        "fuel_pred_l": 0.9424,
+        "k": 0.9700326725579275,
+        "fuel_pred_calibrated_l": 0.9141587906185908,
+        "rel_err_raw_pct": -44.75319498182671,
+        "rel_err_lovo_pct": -46.408794077934644
+      },
+      {
+        "car_id": 132,
+        "fuel_actual_l": 41.1867,
+        "fuel_pred_l": 41.78,
+        "k": 0.9701778702308665,
+        "fuel_pred_calibrated_l": 40.534031418245604,
+        "rel_err_raw_pct": 1.4405135638446374,
+        "rel_err_lovo_pct": -1.584658595503883
+      },
+      {
+        "car_id": 135,
+        "fuel_actual_l": 43.2869,
+        "fuel_pred_l": 46.7679,
+        "k": 0.9731865180249731,
+        "fuel_pred_calibrated_l": 45.51388975634014,
+        "rel_err_raw_pct": 8.041693907394603,
+        "rel_err_lovo_pct": 5.144719895257315
+      },
+      {
+        "car_id": 147,
+        "fuel_actual_l": 23.6768,
+        "fuel_pred_l": 24.0228,
+        "k": 0.9704803632348495,
+        "fuel_pred_calibrated_l": 23.313655669918145,
+        "rel_err_raw_pct": 1.4613461278551159,
+        "rel_err_lovo_pct": -1.5337559555423677
+      },
+      {
+        "car_id": 148,
+        "fuel_actual_l": 4.6578,
+        "fuel_pred_l": 4.6185,
+        "k": 0.9706772201321858,
+        "fuel_pred_calibrated_l": 4.4830727411805,
+        "rel_err_raw_pct": -0.8437459744943941,
+        "rel_err_lovo_pct": -3.7512829838013637
+      },
+      {
+        "car_id": 154,
+        "fuel_actual_l": 32.923,
+        "fuel_pred_l": 35.955,
+        "k": 0.973013837479446,
+        "fuel_pred_calibrated_l": 34.98471252657348,
+        "rel_err_raw_pct": 9.209367311605858,
+        "rel_err_lovo_pct": 6.2622255765679915
+      },
+      {
+        "car_id": 176,
+        "fuel_actual_l": 11.4562,
+        "fuel_pred_l": 11.0455,
+        "k": 0.9700854556308884,
+        "fuel_pred_calibrated_l": 10.71507890017098,
+        "rel_err_raw_pct": -3.58495836315707,
+        "rel_err_lovo_pct": -6.469170404052139
+      },
+      {
+        "car_id": 185,
+        "fuel_actual_l": 74.8834,
+        "fuel_pred_l": 74.6686,
+        "k": 0.9681506835732218,
+        "fuel_pred_calibrated_l": 72.29045613145547,
+        "rel_err_raw_pct": -0.2868459498366751,
+        "rel_err_lovo_pct": -3.4626417450924016
+      },
+      {
+        "car_id": 208,
+        "fuel_actual_l": 109.8356,
+        "fuel_pred_l": 104.0794,
+        "k": 0.9605566019344521,
+        "fuel_pred_calibrated_l": 99.97415479537662,
+        "rel_err_raw_pct": -5.240741617471923,
+        "rel_err_lovo_pct": -8.978368766250085
+      },
+      {
+        "car_id": 234,
+        "fuel_actual_l": 19.0692,
+        "fuel_pred_l": 13.8589,
+        "k": 0.9649079657302132,
+        "fuel_pred_calibrated_l": 13.372563006258451,
+        "rel_err_raw_pct": -27.323117907410897,
+        "rel_err_lovo_pct": -29.87349754442529
+      },
+      {
+        "car_id": 276,
+        "fuel_actual_l": 46.3989,
+        "fuel_pred_l": 52.1518,
+        "k": 0.9755374538951505,
+        "fuel_pred_calibrated_l": 50.87603418804911,
+        "rel_err_raw_pct": 12.398785316031208,
+        "rel_err_lovo_pct": 9.649224848108714
+      },
+      {
+        "car_id": 282,
+        "fuel_actual_l": 21.1071,
+        "fuel_pred_l": 19.6011,
+        "k": 0.9686441762681782,
+        "fuel_pred_calibrated_l": 18.986491363450188,
+        "rel_err_raw_pct": -7.135039868101257,
+        "rel_err_lovo_pct": -10.046897188859726
+      },
+      {
+        "car_id": 291,
+        "fuel_actual_l": 34.8088,
+        "fuel_pred_l": 40.0757,
+        "k": 0.975329627107052,
+        "fuel_pred_calibrated_l": 39.08701753705408,
+        "rel_err_raw_pct": 15.130943899243869,
+        "rel_err_lovo_pct": 12.290620581732442
+      },
+      {
+        "car_id": 300,
+        "fuel_actual_l": 1.684,
+        "fuel_pred_l": 1.433,
+        "k": 0.9705534438268479,
+        "fuel_pred_calibrated_l": 1.390803085003873,
+        "rel_err_raw_pct": -14.904988123515432,
+        "rel_err_lovo_pct": -17.410743170791385
+      },
+      {
+        "car_id": 319,
+        "fuel_actual_l": 29.5572,
+        "fuel_pred_l": 33.6618,
+        "k": 0.9742423456517533,
+        "fuel_pred_calibrated_l": 32.79475099086019,
+        "rel_err_raw_pct": 13.88697170232633,
+        "rel_err_lovo_pct": 10.953510450449249
+      },
+      {
+        "car_id": 359,
+        "fuel_actual_l": 54.9758,
+        "fuel_pred_l": 57.8069,
+        "k": 0.9721347302106635,
+        "fuel_pred_calibrated_l": 56.19609513581481,
+        "rel_err_raw_pct": 5.149720422440417,
+        "rel_err_lovo_pct": 2.2196950945958194
+      },
+      {
+        "car_id": 416,
+        "fuel_actual_l": 22.7507,
+        "fuel_pred_l": 22.4935,
+        "k": 0.9698832783242546,
+        "fuel_pred_calibrated_l": 21.81606952098662,
+        "rel_err_raw_pct": -1.130514665482809,
+        "rel_err_lovo_pct": -4.108139437526663
+      },
+      {
+        "car_id": 426,
+        "fuel_actual_l": 0.7611,
+        "fuel_pred_l": 0.8506,
+        "k": 0.9709274461936479,
+        "fuel_pred_calibrated_l": 0.8258708857323169,
+        "rel_err_raw_pct": 11.759295756142429,
+        "rel_err_lovo_pct": 8.51016761691196
+      },
+      {
+        "car_id": 460,
+        "fuel_actual_l": 20.1755,
+        "fuel_pred_l": 17.5309,
+        "k": 0.967501464991025,
+        "fuel_pred_calibrated_l": 16.96117143261116,
+        "rel_err_raw_pct": -13.107977497459792,
+        "rel_err_lovo_pct": -15.931840932759236
+      },
+      {
+        "car_id": 482,
+        "fuel_actual_l": 7.1065,
+        "fuel_pred_l": 6.0627,
+        "k": 0.9695765081733687,
+        "fuel_pred_calibrated_l": 5.878251496102683,
+        "rel_err_raw_pct": -14.687961725181161,
+        "rel_err_lovo_pct": -17.283451824348365
+      },
+      {
+        "car_id": 490,
+        "fuel_actual_l": 34.9414,
+        "fuel_pred_l": 29.6633,
+        "k": 0.9642368791105378,
+        "fuel_pred_calibrated_l": 28.602447816119614,
+        "rel_err_raw_pct": -15.105576765670527,
+        "rel_err_lovo_pct": -18.141666286641026
+      },
+      {
+        "car_id": 504,
+        "fuel_actual_l": 19.6844,
+        "fuel_pred_l": 17.7909,
+        "k": 0.9682920768943004,
+        "fuel_pred_calibrated_l": 17.22678751081881,
+        "rel_err_raw_pct": -9.619292434618275,
+        "rel_err_lovo_pct": -12.48507696034012
+      },
+      {
+        "car_id": 507,
+        "fuel_actual_l": 54.263,
+        "fuel_pred_l": 59.1412,
+        "k": 0.974372982916547,
+        "fuel_pred_calibrated_l": 57.62558745726408,
+        "rel_err_raw_pct": 8.989919466303006,
+        "rel_err_lovo_pct": 6.1968329382158815
+      },
+      {
+        "car_id": 534,
+        "fuel_actual_l": 11.1062,
+        "fuel_pred_l": 10.3891,
+        "k": 0.9697825586381872,
+        "fuel_pred_calibrated_l": 10.07516797994799,
+        "rel_err_raw_pct": -6.456753885217269,
+        "rel_err_lovo_pct": -9.283391439484339
+      },
+      {
+        "car_id": 581,
+        "fuel_actual_l": 7.2794,
+        "fuel_pred_l": 7.3589,
+        "k": 0.9707176972233856,
+        "fuel_pred_calibrated_l": 7.143414462097173,
+        "rel_err_raw_pct": 1.0921229771684529,
+        "rel_err_lovo_pct": -1.868087176179726
+      },
+      {
+        "car_id": 597,
+        "fuel_actual_l": 152.1223,
+        "fuel_pred_l": 174.4373,
+        "k": 0.9928759771751211,
+        "fuel_pred_calibrated_l": 173.19460469328973,
+        "rel_err_raw_pct": 14.669118202919625,
+        "rel_err_lovo_pct": 13.852212787533281
+      },
+      {
+        "car_id": 608,
+        "fuel_actual_l": 32.1891,
+        "fuel_pred_l": 32.464,
+        "k": 0.9701339871786815,
+        "fuel_pred_calibrated_l": 31.494429759768714,
+        "rel_err_raw_pct": 0.8540158003796168,
+        "rel_err_lovo_pct": -2.1580915285959823
+      }
+    ]
+  },
+  "bootstrap": {
+    "iterations": 10000,
+    "rng": "np.random.default_rng(42)",
+    "standard_fixed_k": {
+      "wape_pct": {
+        "mean_pct": 8.736013789075727,
+        "median_pct": 8.758098359237158,
+        "one_sided_95_upper_pct": 10.824583307519951,
+        "two_sided_95_ci_low_pct": 6.193750831363842,
+        "two_sided_95_ci_high_pct": 11.194752696403315
+      },
+      "relative_reduction_pct": {
+        "mean_pct": -3.0046029463595034,
+        "median_pct": -1.9522516477650746,
+        "one_sided_95_upper_pct": 9.206886598767998,
+        "two_sided_95_ci_low_pct": -22.800550951472466,
+        "two_sided_95_ci_high_pct": 11.00386980613191
+      }
+    },
+    "nested_recomputed_k": {
+      "wape_pct": {
+        "mean_pct": 8.887844301367991,
+        "median_pct": 8.808612442357305,
+        "one_sided_95_upper_pct": 11.578336763986243,
+        "two_sided_95_ci_low_pct": 6.093486149175651,
+        "two_sided_95_ci_high_pct": 12.265418552273042
+      },
+      "relative_reduction_pct": {
+        "mean_pct": -4.6702488029226865,
+        "median_pct": -6.870602792672962,
+        "one_sided_95_upper_pct": 17.391986977452717,
+        "two_sided_95_ci_low_pct": -23.356452101306495,
+        "two_sided_95_ci_high_pct": 23.440021201953407
+      }
+    }
+  },
+  "statistics": {
+    "wilcoxon_error_reduction": {
+      "test": "Wilcoxon signed-rank, one-sided, |raw| > |lovo|",
+      "statistic": 170.0,
+      "p_value": 0.7742616236209869,
+      "significant_alpha_0.05": false
+    },
+    "wilcoxon_residual_bias": {
+      "test": "Wilcoxon signed-rank, two-sided, signed LOVO errors vs 0",
+      "statistic": 136.0,
+      "p_value": 0.13146880269050598,
+      "interpretation": "does not detect statistically significant residual bias",
+      "note": "Failing to reject H0 does not prove unbiasedness."
+    },
+    "tost": {
+      "method": "two one-sided t-tests (Lakens 2017) on signed percentage errors after LOVO",
+      "results": [
+        {
+          "bound_pct": 2.0,
+          "n": 28,
+          "mean_pct": -4.7646933944289875,
+          "sd_pct": 13.415642983517326,
+          "t_lower": -1.0904719486034407,
+          "t_upper": -2.668183170832716,
+          "p_lower": 0.8574290551936918,
+          "p_upper": 0.006369487355811625,
+          "p_tost": 0.8574290551936918,
+          "equivalent": false
+        },
+        {
+          "bound_pct": 3.0,
+          "n": 28,
+          "mean_pct": -4.7646933944289875,
+          "sd_pct": 13.415642983517326,
+          "t_lower": -0.6960441430461217,
+          "t_upper": -3.062610976390035,
+          "p_lower": 0.7538250779955168,
+          "p_upper": 0.0024626944524056803,
+          "p_tost": 0.7538250779955168,
+          "equivalent": false
+        }
+      ],
+      "bootstrap_checks": [
+        {
+          "bound_pct": 2.0,
+          "method": "percentile bootstrap of the mean, 90% interval",
+          "ci_90_low_pct": -9.031288665921942,
+          "ci_90_high_pct": -0.8654527027634493,
+          "equivalent": false
+        },
+        {
+          "bound_pct": 3.0,
+          "method": "percentile bootstrap of the mean, 90% interval",
+          "ci_90_low_pct": -8.886578561813508,
+          "ci_90_high_pct": -0.8071432462182999,
+          "equivalent": false
+        }
+      ]
+    }
+  },
+  "h1b_verdict": {
+    "aggregate_wape_below_5pct_after_lovo": false,
+    "vehicles_below_5pct_after_lovo": 9,
+    "vehicles_total": 28,
+    "all_vehicles_below_5pct": false,
+    "statement": "LOVO aggregate WAPE = 8.7904% (< 5%: False); fragment LOVO WAPE = 11.5044% (< 5%: False); 9/28 vehicles have |e| < 5% after LOVO; per-vehicle calibration is NOT achieved for all vehicles. Global multiplicative LOVO does not reduce WAPE because a single scalar cannot correct per-vehicle variance (raw per-vehicle |e| spans a wide range).",
+    "fragment_wape_below_5pct_after_lovo": false
+  },
+  "artifacts": {
+    "input_sha256": {
+      "ved_static_ice_hev.xlsx": {
+        "bytes": 21193,
+        "sha256": "addb23d937ef7d943620755f478cc5a24316a7d61dee232ffbfd9b6e50986dae"
+      },
+      "VED_DynamicData_Part1.7z": {
+        "bytes": 82723769,
+        "sha256": "44d53754fd39e196171ec09f123604375d0248d5c06a97d6695ef0e22a948c61"
+      },
+      "VED_DynamicData_Part2.7z": {
+        "bytes": 93662910,
+        "sha256": "a235c894e619a9e06b6c28c6e68593e26f4b168265cd2c45a0f3a43e646bc701"
+      }
+    },
+    "outputs": {
+      "h1b_lovo_validation_report.json": "27555f6cfd750cb19ab574d594738c03307964d8be613ea1a397c2a6aa0aeaf5",
+      "ved_cars_summary.csv": "010c00229dfa6a4ad6ea8ef679c5fb7125921108f4ec100e1684c341b3e9339f"
+    }
+  }
+}
