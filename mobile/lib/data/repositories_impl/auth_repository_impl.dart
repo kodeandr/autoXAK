@@ -1,7 +1,8 @@
-import 'package:dio/dio.dart';
+import '../../domain/models/auth_exception.dart';
 import '../../domain/models/auth_session.dart';
 import '../datasources/local/secure_storage.dart';
 import '../datasources/remote/auth_api.dart';
+import '../models/auth_dto.dart';
 
 /// Authentication repository — business logic for auth flows
 class AuthRepository {
@@ -16,23 +17,29 @@ class AuthRepository {
   /// Current in-memory session (for fast checks during app lifecycle)
   AuthSession? _currentSession;
 
-  /// Get current session from memory or storage
+  /// Get the session for app startup.
+  ///
+  /// Online: `/auth/me` is the source of truth for the owner profile.
+  /// Offline: the previously saved profile is restored from storage, so the
+  /// app opens with the real name and vehicle instead of a placeholder.
+  /// An expired token (401) still yields the stored session — dropping it
+  /// would orphan local trips that have not synced yet.
   Future<AuthSession?> getCurrentSession() async {
     if (_currentSession != null) return _currentSession;
 
-    final token = await storage.getToken();
-    final userId = await storage.getUserId();
-    if (token == null || userId == null) return null;
+    final stored = await _readStoredSession();
+    if (stored == null) return null;
 
-    final isGuest = await storage.getIsGuest();
-    _currentSession = AuthSession(
-      token: token,
-      userId: userId,
-      name: 'User', // Could fetch from `/me` for name, but keep simple for MVP
-      carId: 'haval_jolion_15t_4wd',
-      isGuest: isGuest,
-    );
-    return _currentSession;
+    try {
+      return await verifySession();
+    } on AuthException catch (e) {
+      if (e.isNetworkError || e.isUnauthorized) {
+        // Offline or expired — keep working against the saved session.
+        _currentSession = stored;
+        return stored;
+      }
+      rethrow;
+    }
   }
 
   /// Verify/refresh session via `/api/v1/auth/me`
@@ -77,16 +84,7 @@ class AuthRepository {
       guestToken: guestSession?.token,
       guestId: guestSession?.userId,
     );
-    final session = AuthSession(
-      token: response.token,
-      userId: response.userId,
-      name: response.name,
-      carId: response.carId,
-      isGuest: response.isGuest,
-    );
-    await _saveSession(session);
-    _currentSession = session;
-    return session;
+    return _adopt(response);
   }
 
   /// Login with credentials (optionally merge from guest)
@@ -101,6 +99,11 @@ class AuthRepository {
       guestToken: guestSession?.token,
       guestId: guestSession?.userId,
     );
+    return _adopt(response);
+  }
+
+  /// Persist a freshly issued session and make it current.
+  Future<AuthSession> _adopt(AuthTokenResponse response) async {
     final session = AuthSession(
       token: response.token,
       userId: response.userId,
@@ -113,26 +116,29 @@ class AuthRepository {
     return session;
   }
 
-  /// Parse brute-force lockout from 429 response
-  static Duration? parseLockoutDuration(DioException error) {
-    if (error.response?.statusCode != 429) return null;
-    final retryAfter = error.response?.headers.value('Retry-After');
-    if (retryAfter != null) {
-      try {
-        final seconds = int.parse(retryAfter);
-        return Duration(seconds: seconds);
-      } catch (_) {
-        return const Duration(minutes: 5); // Fallback on parse error
-      }
-    }
-    // No Retry-After header: return 5 min fallback for 429
-    return const Duration(minutes: 5);
-  }
-
   /// Logout
   Future<void> logout() async {
     _currentSession = null;
     await storage.clear();
+  }
+
+  /// Read the last session persisted on this device.
+  Future<AuthSession?> _readStoredSession() async {
+    final token = await storage.getToken();
+    final userId = await storage.getUserId();
+    if (token == null || userId == null) return null;
+
+    final isGuest = await storage.getIsGuest();
+    final name = await storage.getName();
+    final carId = await storage.getCarId();
+
+    return AuthSession(
+      token: token,
+      userId: userId,
+      name: name ?? (isGuest ? 'Гость' : userId),
+      carId: carId ?? 'haval_jolion_15t_4wd',
+      isGuest: isGuest,
+    );
   }
 
   /// Save session to secure storage
@@ -140,5 +146,7 @@ class AuthRepository {
     await storage.saveToken(session.token);
     await storage.saveUserId(session.userId);
     await storage.saveIsGuest(session.isGuest);
+    await storage.saveName(session.name);
+    await storage.saveCarId(session.carId);
   }
 }

@@ -1,9 +1,7 @@
 /// Offline sync engine: queue drain, retry logic, HTTP error state machine.
 ///
-/// Strategy (per ARCHITECTURE_PLAN.md §5):
-///   1. Upload v2 chunks (idempotent, SHA-256 hashed) while recording/online
-///   2. POST /api/v2/trips/{id}/complete after the last chunk
-///   3. POST /api/v1/telemetry/session for balance credit (v2 never credits)
+/// Long, continuous trips use v2 before v1; short or interrupted trips use
+/// the v1 raw-recording path without creating a conflicting v2 trip first.
 library;
 
 import 'dart:async';
@@ -11,22 +9,37 @@ import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
-import '../../domain/models/sensor_reading.dart';
 import '../datasources/local/app_database.dart';
 import '../datasources/remote/recordings_api.dart';
+import 'chunk_stream_builder.dart';
 
 enum SyncOutcome { synced, authRequired, retryLater, failedPermanent }
 
-/// Per-chunk state machine result used by unit tests.
-class ChunkUploadResult {
+/// Result of one HTTP operation, carrying the localized diagnostic to persist.
+class _OpResult {
   final SyncOutcome outcome;
   final String? detail;
-  const ChunkUploadResult(this.outcome, {this.detail});
+  final Duration? retryAfter;
+
+  /// `complete` detected a server-side chunk gap: worth one reconcile pass.
+  final bool reconcile;
+
+  const _OpResult(
+    this.outcome, {
+    this.detail,
+    this.retryAfter,
+    this.reconcile = false,
+  });
+
+  static const synced = _OpResult(SyncOutcome.synced);
 }
 
 class OfflineSyncEngine {
   final AppDatabase _db;
+  final String userId;
+  final String token;
   final RecordingsApiV2 _apiV2;
   final RecordingsApiV1 _apiV1;
   final Connectivity? _connectivity;
@@ -37,21 +50,44 @@ class OfflineSyncEngine {
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _retryTimer;
-  bool _isSyncing = false;
+  Future<void>? _activeSync;
+  bool _resyncRequested = false;
+  bool _disposed = false;
+  final CancelToken cancelToken;
+  final _changes = StreamController<String?>.broadcast();
+  DateTime? _retryNotBefore;
+
+  Stream<String?> get changes => _changes.stream;
+  void _changed(String? sessionId) {
+    if (!_disposed) _changes.add(sessionId);
+  }
+
+  /// Test hook: announce a state transition without touching a database, so a
+  /// widget test can prove the UI reacts to `changes` alone.
+  @visibleForTesting
+  void emitChangeForTest(String? sessionId) => _changed(sessionId);
+
   bool _authPaused = false;
+
+  /// Delay requested by the last `429 Retry-After` (null when unspecified).
+  Duration? lastRetryAfter;
 
   OfflineSyncEngine({
     required AppDatabase db,
+    required this.userId,
+    required this.token,
     required RecordingsApiV2 apiV2,
     required RecordingsApiV1 apiV1,
     Connectivity? connectivity,
     this.onAuthRequired,
     Duration Function(int attempt)? backoff,
-  })  : _db = db,
-        _apiV2 = apiV2,
-        _apiV1 = apiV1,
-        _connectivity = connectivity,
-        backoffSchedule = backoff ?? defaultBackoff;
+    CancelToken? cancelToken,
+  }) : cancelToken = cancelToken ?? CancelToken(),
+       _db = db,
+       _apiV2 = apiV2,
+       _apiV1 = apiV1,
+       _connectivity = connectivity,
+       backoffSchedule = backoff ?? defaultBackoff;
 
   /// Exponential backoff: 2^(attempt-1) seconds, capped at 600 s.
   static Duration defaultBackoff(int attempt) {
@@ -63,9 +99,9 @@ class OfflineSyncEngine {
   bool get isPausedForAuth => _authPaused;
 
   /// Resume the queue after the user re-authenticates.
-  void resumeAfterAuth() {
+  Future<void> resumeAfterAuth() async {
     _authPaused = false;
-    sync();
+    await sync();
   }
 
   // ── connectivity monitoring ───────────────────────────────────
@@ -87,351 +123,552 @@ class OfflineSyncEngine {
     _retryTimer = null;
   }
 
-  void dispose() => stopMonitoring();
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    cancelToken.cancel('Sync engine disposed');
+    stopMonitoring();
+    _changes.close();
+  }
 
   // ── main drain loop ───────────────────────────────────────────
 
-  Future<void> sync() async {
-    if (_isSyncing || _authPaused) return;
-    _isSyncing = true;
-    try {
-      final trips = await _db.getPendingTrips();
-      for (final trip in trips) {
-        if (_authPaused) break;
-        await _syncTrip(trip);
-      }
-    } finally {
-      _isSyncing = false;
+  Future<void> sync() {
+    if (_disposed || _authPaused) return Future.value();
+    final active = _activeSync;
+    if (active != null) {
+      _resyncRequested = true;
+      return active;
     }
+    final future = _drain();
+    _activeSync = future;
+    return future.whenComplete(() => _activeSync = null);
+  }
+
+  Future<void> _drain() async {
+    do {
+      _resyncRequested = false;
+      if (_disposed || _authPaused) return;
+      final deadline = _retryNotBefore;
+      if (deadline != null && DateTime.now().isBefore(deadline)) return;
+      final trips = await _db.getPendingTrips(userId);
+      for (final trip in trips) {
+        if (_disposed ||
+            _authPaused ||
+            (_retryNotBefore != null &&
+                DateTime.now().isBefore(_retryNotBefore!))) {
+          break;
+        }
+        try {
+          await _syncTrip(trip);
+        } on FormatException {
+          await _handleSyncError(
+            trip,
+            const _OpResult(
+              SyncOutcome.failedPermanent,
+              detail: 'Локальные данные поездки повреждены',
+            ),
+          );
+        } on TypeError {
+          await _handleSyncError(
+            trip,
+            const _OpResult(
+              SyncOutcome.failedPermanent,
+              detail: 'Локальные данные поездки повреждены',
+            ),
+          );
+        }
+      }
+    } while (_resyncRequested && !_disposed && !_authPaused);
+  }
+
+  Future<void> retryTrip(String sessionId) async {
+    if (_disposed) return;
+    if (!await _db.resetTripForRetry(sessionId, userId: userId)) return;
+    if (_disposed) return;
+    _changed(sessionId);
+    await sync();
   }
 
   Future<void> _syncTrip(PendingTripRow trip) async {
-    final chunks = await _db.getPendingChunksForTrip(trip.sessionId);
+    final start = ChunkStreamBuilder.effectiveStartAtMs(trip);
 
-    // CRITICAL: Create the trip on server FIRST (idempotent POST).
-    // If offline-started, this ensures the trip exists before chunk upload.
-    if (chunks.isNotEmpty) {
-      final createOutcome = await _createTripOnServer(trip);
-      if (createOutcome != SyncOutcome.synced) {
-        await _handleSyncError(trip, createOutcome);
-        return;
-      }
-    }
-
-    if (chunks.isNotEmpty) {
-      final outcome = await _syncChunks(trip, chunks);
-      if (outcome != SyncOutcome.synced) {
+    await ChunkStreamBuilder.verifyChunks(_db, trip);
+    if (_disposed) return;
+    final inspection = await ChunkStreamBuilder.inspectFusedSamples(_db, trip);
+    if (_disposed) return;
+    final rawRecording =
+        inspection.count < ChunkStreamBuilder.minTelemetrySamples ||
+        inspection.hasGap;
+    if (!rawRecording) {
+      final vehicle = await _vehicleProfileFor(trip);
+      if (_disposed) return;
+      final outcome = await _syncV2Trip(trip, start, vehicle);
+      if (_disposed) return;
+      if (outcome.outcome != SyncOutcome.synced) {
         await _handleSyncError(trip, outcome);
         return;
       }
-      final completeOutcome = await _completeTrip(trip, chunks);
-      if (completeOutcome != SyncOutcome.synced) {
-        await _handleSyncError(trip, completeOutcome);
-        return;
-      }
     }
-    // v1 session for balance credit (works with or without v2 chunks).
-    final v1Outcome = await _submitV1Session(trip, chunks);
-    if (v1Outcome == SyncOutcome.synced) {
-      // Whole trip synced: mark SYNCED and keep the row for Post-Trip Summary UI.
-      // Only delete chunks (they're no longer needed after submission).
-      await _db.updatePendingTrip(trip.sessionId, {
-        'status': 'SYNCED',
-      });
-      await _db.deletePendingChunksForTrip(trip.sessionId);
+    final outcome = await _submitV1Session(
+      trip,
+      includeRawRecording: rawRecording,
+    );
+    if (_disposed) return;
+    if (outcome.outcome == SyncOutcome.synced) {
+      await _db.pruneSyncedTrips(userId);
     } else {
-      await _handleSyncError(trip, v1Outcome);
+      await _handleSyncError(trip, outcome);
     }
   }
 
-  /// Create trip on server (idempotent, RFC4122 UUID required).
-  Future<SyncOutcome> _createTripOnServer(PendingTripRow trip) async {
+  /// A `VehicleProfile`-shaped map: only its allowed fields, non-empty
+  /// `vehicle_id` matching `^[A-Za-z0-9_.:-]+$`.
+  ///
+  /// Precedence: the snapshot frozen at trip start → the owner's saved
+  /// vehicle (when the trip predates snapshots) → a minimal profile derived
+  /// from the trip's car id. Never `{}`.
+  Future<Map<String, dynamic>> _vehicleProfileFor(PendingTripRow trip) async {
+    final snapshot = trip.vehicleSnapshot;
+    if (snapshot != null && snapshot.isNotEmpty) {
+      final wire = _decodeVehicleSnapshot(snapshot);
+      if (wire != null) return wire;
+    }
+    final saved = await _db.getVehicleProfile(userId);
+    return ChunkStreamBuilder.vehicleSnapshotFor(
+      saved,
+      carId: trip.carId,
+      owner: userId,
+    );
+  }
+
+  static Map<String, dynamic>? _decodeVehicleSnapshot(String snapshot) {
     try {
+      final decoded = jsonDecode(snapshot);
+      if (decoded is! Map) return null;
+      return ChunkStreamBuilder.wireVehicleProfile(
+        Map<String, dynamic>.from(decoded),
+      );
+    } on FormatException {
+      // A corrupt snapshot must not block the trip; fall back to saved/minimal.
+      return null;
+    }
+  }
+
+  // ── v2 trip: create → chunks → complete ──────────────────────
+
+  Future<_OpResult> _syncV2Trip(
+    PendingTripRow trip,
+    int start,
+    Map<String, dynamic> vehicle,
+  ) async {
+    final create = await _createTripOnServer(trip, vehicle);
+    if (create.outcome != SyncOutcome.synced) return create;
+
+    final chunks = await _syncChunks(trip, start);
+    if (chunks.failure != null) return chunks.failure!;
+
+    final complete = await _completeTrip(trip, chunks.chunkCount);
+    if (complete == _OpResult.synced) return complete;
+
+    // A `complete` conflict that names missing chunks means the server has a
+    // gap: reset acknowledgements, re-upload once, retry completion once.
+    if (!_disposed &&
+        complete.outcome == SyncOutcome.retryLater &&
+        complete.reconcile) {
+      await _db.resetPendingChunkStatuses(trip.sessionId, userId: userId);
+      if (_disposed) return complete;
+      _changed(trip.sessionId);
+      final retryChunks = await _syncChunks(trip, start, force: true);
+      if (retryChunks.failure != null) return retryChunks.failure!;
+      return _completeTrip(trip, retryChunks.chunkCount, reconciled: true);
+    }
+    return complete;
+  }
+
+  Future<_OpResult> _createTripOnServer(
+    PendingTripRow trip,
+    Map<String, dynamic> vehicle,
+  ) async {
+    try {
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
       await _apiV2.createTrip(
         tripId: trip.sessionId,
-        startedAtMs: trip.startedAtMs,
-        vehicle: {},  // TODO: fetch from user profile
+        startedAtMs: ChunkStreamBuilder.effectiveStartAtMs(trip),
+        vehicle: vehicle,
         device: null,
       );
-      return SyncOutcome.synced;
+      return _OpResult.synced;
     } on DioException catch (e) {
-      if (e.response?.statusCode == 401) {
-        return SyncOutcome.authRequired;
-      }
-      if (e.response?.statusCode == 409) {
-        // Trip already exists on server; treat as success
-        return SyncOutcome.synced;
-      }
-      return _outcomeFromDio(e);
-    }
-  }
-
-  // ── v2 chunk upload (idempotent) ──────────────────────────────
-
-  Future<SyncOutcome> _syncChunks(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
-    for (final chunk in chunks) {
-      if (chunk.status == 'ACKNOWLEDGED') continue;
-
-      final gps = _decodeGps(chunk.gpsSamples);
-      final motion = _decodeMotion(chunk.motionSamples);
-
-      final result = await _uploadChunkWithRetry(
-        tripId: trip.sessionId,
-        sequence: chunk.sequence,
-        gps: gps,
-        motion: motion,
-        payloadHash: chunk.payloadHash,
+      // The v2 endpoint returns 200 with the trip detail for an identical
+      // replay and 409 only when the id already exists with different
+      // content — never treat a conflict as success.
+      return _classify(
+        e,
+        operation: 'Создание поездки',
+        conflictIsPermanent: true,
       );
-
-      switch (result.outcome) {
-        case SyncOutcome.synced:
-          await _db.updatePendingChunkStatus(
-              trip.sessionId, chunk.sequence, 'ACKNOWLEDGED');
-          break;
-        case SyncOutcome.authRequired:
-          return SyncOutcome.authRequired;
-        case SyncOutcome.failedPermanent:
-          await _db.updatePendingChunkStatus(
-              trip.sessionId, chunk.sequence, 'FAILED_PERMANENT');
-          await _db.updatePendingTrip(trip.sessionId, {
-            'status': 'FAILED_PERMANENT',
-            'last_error': 'chunk ${chunk.sequence}: ${result.detail}',
-          });
-          return SyncOutcome.failedPermanent;
-        case SyncOutcome.retryLater:
-          return SyncOutcome.retryLater;
-      }
     }
-    return SyncOutcome.synced;
   }
 
-  Future<ChunkUploadResult> _uploadChunkWithRetry({
-    required String tripId,
-    required int sequence,
-    required List<GpsPoint> gps,
-    required List<MotionPoint> motion,
-    required String payloadHash,
-    int maxAttempts = 10,
+  Future<_ChunkPass> _syncChunks(
+    PendingTripRow trip,
+    int start, {
+    bool force = false,
   }) async {
-    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        final res = await _apiV2.uploadChunk(
-          tripId: tripId,
-          sequence: sequence,
-          gps: gps,
-          motion: motion,
+    final ceiling = start + ChunkStreamBuilder.maxSessionMs;
+    var cursor = -1;
+    var wireSequence = 0;
+    while (true) {
+      final batch = await _db.iteratePendingChunks(
+        trip.sessionId,
+        userId: userId,
+        startAfter: cursor,
+      );
+      if (batch.isEmpty) break;
+      for (final chunk in batch) {
+        if (_disposed) {
+          return const _ChunkPass.failedWith(_OpResult(SyncOutcome.retryLater));
+        }
+        cursor = chunk.sequence;
+
+        // Integrity: the stored SHA-256 must match the stored payload.
+        final storedHash = ChunkStreamBuilder.hashChunk(
+          chunk.gpsSamples,
+          chunk.motionSamples,
         );
-        if (res['status'] == 'stored') {
-          return ChunkUploadResult(SyncOutcome.synced,
-              detail: 'duplicate=${res['duplicate']}');
+        if (chunk.payloadHash.isNotEmpty && chunk.payloadHash != storedHash) {
+          const reason =
+              'Фрагмент: локальные данные повреждены (не совпадает SHA-256)';
+          await _markChunkFailed(trip, chunk.sequence, reason);
+          return const _ChunkPass.failedWith(
+            _OpResult(SyncOutcome.failedPermanent, detail: reason),
+          );
         }
-        return ChunkUploadResult(SyncOutcome.retryLater,
-            detail: 'unexpected status: ${res['status']}');
-      } on DioException catch (e) {
-        final code = e.response?.statusCode;
-        if (code == 401) {
-          return ChunkUploadResult(SyncOutcome.authRequired,
-              detail: 'Session expired; re-authenticate');
-        }
-        if (code == 409) {
-          // 409 always means the server already has a different payload for this
-          // sequence (server returns 200 + duplicate:true when hashes match).
-          // No further inspection is possible from GET /api/v2/trips/{id}
-          // (that endpoint returns no chunk list). Treat as permanent mismatch.
-          return ChunkUploadResult(SyncOutcome.failedPermanent,
-              detail: 'chunk $sequence: immutable hash mismatch on server (409)');
-        }
-        if (code == 400 || code == 422) {
-          return ChunkUploadResult(SyncOutcome.failedPermanent,
-              detail: 'validation: ${_detailOf(e)}');
-        }
-        if (code == null || code >= 500) {
-          if (attempt == maxAttempts) {
-            return ChunkUploadResult(SyncOutcome.retryLater,
-                detail: 'server error after $maxAttempts attempts');
-          }
-          await Future.delayed(backoffSchedule(attempt));
+
+        final payload = ChunkStreamBuilder.wireChunkPayload(
+          chunk,
+          startedAtMs: start,
+          endedAtMs: ceiling,
+        );
+        final gpsList = payload['gps'] as List;
+        final motionList = payload['motion'] as List;
+        if (gpsList.isEmpty && motionList.isEmpty) {
+          // Nothing schema-valid here; it must not occupy a wire sequence.
           continue;
         }
-        return ChunkUploadResult(SyncOutcome.failedPermanent,
-            detail: 'HTTP $code: ${_detailOf(e)}');
+
+        if (chunk.status == 'ACKNOWLEDGED' && !force) {
+          wireSequence++;
+          continue;
+        }
+
+        final result = await _uploadChunk(
+          tripId: trip.sessionId,
+          wireSequence: wireSequence,
+          payload: payload,
+          localSequence: chunk.sequence,
+        );
+        switch (result.outcome) {
+          case SyncOutcome.synced:
+            if (_disposed) {
+              return const _ChunkPass.failedWith(
+                _OpResult(SyncOutcome.retryLater),
+              );
+            }
+            await _db.updatePendingChunkStatus(
+              trip.sessionId,
+              chunk.sequence,
+              'ACKNOWLEDGED',
+              userId: userId,
+            );
+            _changed(trip.sessionId);
+            wireSequence++;
+            break;
+          case SyncOutcome.authRequired:
+            return _ChunkPass.failedWith(result);
+          case SyncOutcome.failedPermanent:
+            await _markChunkFailed(
+              trip,
+              chunk.sequence,
+              result.detail ?? 'Фрагмент ${chunk.sequence}: отклонён сервером',
+            );
+            return _ChunkPass.failedWith(result);
+          case SyncOutcome.retryLater:
+            return _ChunkPass.failedWith(result);
+        }
       }
+      if (batch.length < 50) break;
     }
-    return const ChunkUploadResult(SyncOutcome.retryLater,
-        detail: 'exhausted attempts');
+    return _ChunkPass(chunkCount: wireSequence);
   }
 
-  // ── v2 trip completion ────────────────────────────────────────
-
-  Future<SyncOutcome> _completeTrip(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
+  Future<_OpResult> _uploadChunk({
+    required String tripId,
+    required int wireSequence,
+    required Map<String, dynamic> payload,
+    required int localSequence,
+  }) async {
     try {
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
+      final res = await _apiV2.uploadChunk(
+        tripId: tripId,
+        sequence: wireSequence,
+        payload: payload,
+      );
+      if (res['status'] == 'stored') return _OpResult.synced;
+      return const _OpResult(
+        SyncOutcome.retryLater,
+        detail: 'Неожиданный ответ сервера на загрузку фрагмента',
+      );
+    } on DioException catch (e) {
+      return _classify(
+        e,
+        operation: 'Фрагмент $localSequence',
+        conflictIsPermanent: true,
+      );
+    }
+  }
+
+  Future<void> _markChunkFailed(
+    PendingTripRow trip,
+    int sequence,
+    String reason,
+  ) async {
+    if (_disposed) return;
+    await _db.updatePendingChunkStatus(
+      trip.sessionId,
+      sequence,
+      'FAILED_PERMANENT',
+      userId: userId,
+    );
+    if (_disposed) return;
+    _changed(trip.sessionId);
+    await _db.updatePendingTrip(trip.sessionId, {
+      'status': 'FAILED_PERMANENT',
+      'last_error': reason,
+    }, userId: userId);
+    _changed(trip.sessionId);
+  }
+
+  Future<_OpResult> _completeTrip(
+    PendingTripRow trip,
+    int chunkCount, {
+    bool reconciled = false,
+  }) async {
+    try {
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
       await _apiV2.completeTrip(
         tripId: trip.sessionId,
-        endedAtMs: trip.endedAtMs,
-        chunkCount: chunks.length,
-        endReason: trip.endReason,
+        endedAtMs: ChunkStreamBuilder.effectiveEndAtMs(
+          ChunkStreamBuilder.effectiveStartAtMs(trip),
+          trip.endedAtMs,
+          trip.lastSampleTsMs,
+        ),
+        chunkCount: chunkCount,
+        endReason: ChunkStreamBuilder.normalizeEndReason(trip.endReason),
       );
-      return SyncOutcome.synced;
+      return _OpResult.synced;
     } on DioException catch (e) {
-      return _outcomeFromDio(e);
+      final code = e.response?.statusCode;
+      if (code == 409 && !reconciled) {
+        final data = e.response?.data;
+        final detail = data is Map ? data['detail'] : null;
+        if (detail ==
+            'Upload every chunk from 0 through chunk_count - 1 before completion') {
+          return const _OpResult(
+            SyncOutcome.retryLater,
+            detail: 'Сервер сообщил о нехватке фрагментов; повторная загрузка',
+            reconcile: true,
+          );
+        }
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail: 'Сервер отклонил завершение поездки: конфликт данных (409)',
+        );
+      }
+      if (code == 409) {
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail:
+              'Сервер не принял завершение поездки после повторной '
+              'загрузки фрагментов (409)',
+        );
+      }
+      return _classify(
+        e,
+        operation: 'Завершение поездки',
+        conflictIsPermanent: true,
+      );
     }
   }
 
   // ── v1 session (balance credit) ────────────────────────────────
 
-  Future<SyncOutcome> _submitV1Session(
-      PendingTripRow trip, List<PendingChunkRow> chunks) async {
+  Future<_OpResult> _submitV1Session(
+    PendingTripRow trip, {
+    required bool includeRawRecording,
+  }) async {
     try {
-      final telemetry = <Map<String, dynamic>>[];
-      // Prefer stored v1 stream; otherwise rebuild from chunk data.
-      if (trip.telemetryStream != null) {
-        final raw = jsonDecode(trip.telemetryStream!) as List;
-        for (final p in raw) {
-          telemetry.add(Map<String, dynamic>.from(p as Map));
-        }
-      } else {
-        final gps = <GpsPoint>[];
-        final motion = <MotionPoint>[];
-        for (final c in chunks) {
-          gps.addAll(_decodeGps(c.gpsSamples));
-          motion.addAll(_decodeMotion(c.motionSamples));
-        }
-        telemetry.addAll(
-            ChunkStreamBuilder.buildLegacyStream(gps, motion, trip.startedAtMs));
-      }
-
+      final telemetry = await ChunkStreamBuilder.buildTelemetryStream(
+        _db,
+        trip,
+      );
+      final raw = includeRawRecording
+          ? await ChunkStreamBuilder.buildRawRecording(_db, trip)
+          : null;
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
       final result = await _apiV1.submitSession(
         sessionId: trip.sessionId,
         userId: trip.userId,
         carId: trip.carId,
         telemetryStream: telemetry,
-        // v2 chunks are already the durable store; do not duplicate
-        // full raw_recording in the v1 request.
-        rawRecording: chunks.isEmpty && trip.gpsSamples != null
-            ? {'gps': jsonDecode(trip.gpsSamples!)}
-            : null,
+        rawRecording: raw,
       );
-
-      await _db.updatePendingTrip(trip.sessionId, {
-        'server_result': jsonEncode(result),
-        'status': 'SYNCED',
-      });
-      return SyncOutcome.synced;
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
+      if (result['session_id'] != trip.sessionId ||
+          !const {'PROCESSED', 'RECORDED'}.contains(result['status'])) {
+        return const _OpResult(
+          SyncOutcome.retryLater,
+          detail: 'Сервер вернул некорректное подтверждение поездки',
+        );
+      }
+      await _db.markTripSynced(
+        trip.sessionId,
+        userId: userId,
+        serverResult: jsonEncode(result),
+      );
+      _changed(trip.sessionId);
+      return _OpResult.synced;
     } on DioException catch (e) {
-      return _outcomeFromDio(e);
+      return _classify(
+        e,
+        operation: 'Отправка сессии',
+        conflictIsPermanent: true,
+        rawServerMessages: true,
+      );
     }
   }
 
-  // ── helpers ───────────────────────────────────────────────────
+  // ── error classification ─────────────────────────────────────
 
-  SyncOutcome _outcomeFromDio(DioException e) {
+  /// Translate one HTTP failure into the queue state machine.
+  ///
+  /// | status | meaning                                  | outcome         |
+  /// |--------|------------------------------------------|-----------------|
+  /// | 401    | session expired                          | authRequired    |
+  /// | 429    | rate limited (honour Retry-After)        | retryLater      |
+  /// | 5xx / —| transient                                | retryLater      |
+  /// | 409    | permanent conflict (or reconcile signal) | permanent/later |
+  /// | 400/422| validation                               | failedPermanent |
+  _OpResult _classify(
+    DioException e, {
+    required String operation,
+    bool conflictIsPermanent = false,
+    bool rawServerMessages = false,
+  }) {
     final code = e.response?.statusCode;
-    if (code == 401) return SyncOutcome.authRequired;
-    if (code == 400 || code == 422) return SyncOutcome.failedPermanent;
-    if (code == 409) return SyncOutcome.retryLater;
-    return SyncOutcome.retryLater; // 5xx / network
-  }
-
-  Future<void> _handleSyncError(
-      PendingTripRow trip, SyncOutcome outcome) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final attempts = trip.uploadAttempts + 1;
-
-    switch (outcome) {
-      case SyncOutcome.authRequired:
-        _authPaused = true;
-        onAuthRequired?.call();
-        await _db.updatePendingTrip(trip.sessionId, {
-          'status': 'PENDING', // keep pending, never mark SYNCED
-          'last_error': 'Session expired; re-authenticate',
-          'upload_attempts': attempts,
-          'last_attempt_at': now,
-        });
-        break;
-      case SyncOutcome.failedPermanent:
-        await _db.updatePendingTrip(trip.sessionId, {
-          'status': 'FAILED_PERMANENT',
-          'upload_attempts': attempts,
-          'last_attempt_at': now,
-        });
-        break;
-      case SyncOutcome.retryLater:
-        await _db.updatePendingTrip(trip.sessionId, {
-          'status': 'PENDING',
-          'upload_attempts': attempts,
-          'last_attempt_at': now,
-        });
-        _retryTimer?.cancel();
-        _retryTimer = Timer(backoffSchedule(attempts), () => sync());
-        break;
-      case SyncOutcome.synced:
-        break;
+    if (code == 401) {
+      return const _OpResult(
+        SyncOutcome.authRequired,
+        detail: 'Сессия истекла; требуется повторный вход',
+      );
     }
+    if (code == 429) {
+      return _OpResult(
+        SyncOutcome.retryLater,
+        detail: 'Сервер ограничил частоту запросов; повтор позже',
+        retryAfter: _retryAfterOf(e),
+      );
+    }
+    if (code == 400 || code == 422) {
+      final reason = _detailOf(e);
+      return _OpResult(
+        SyncOutcome.failedPermanent,
+        detail: rawServerMessages
+            ? '$operation отклонена сервером: $reason'
+            : '$operation: данные отклонены сервером ($code): $reason',
+      );
+    }
+    if (code == 409) {
+      if (!conflictIsPermanent) {
+        return const _OpResult(
+          SyncOutcome.retryLater,
+          detail: 'Конфликт состояния на сервере (409)',
+        );
+      }
+      return _OpResult(
+        SyncOutcome.failedPermanent,
+        detail: '$operation: конфликт данных на сервере (409): ${_detailOf(e)}',
+      );
+    }
+    return _OpResult(
+      SyncOutcome.retryLater,
+      detail:
+          'Сеть или сервер недоступны '
+          '(${code == null ? 'нет соединения' : 'HTTP $code'})',
+    );
   }
 
-  static List<GpsPoint> _decodeGps(String? json) {
-    if (json == null) return const [];
-    final raw = jsonDecode(json) as List;
-    return raw
-        .map((p) => GpsPoint.fromJson(Map<String, dynamic>.from(p as Map)))
-        .toList();
+  Duration? _retryAfterOf(DioException e) {
+    final raw = e.response?.headers.value('retry-after');
+    if (raw == null) return null;
+    final seconds = int.tryParse(raw.trim());
+    if (seconds == null || seconds <= 0) return null;
+    return Duration(seconds: seconds);
   }
 
-  static List<MotionPoint> _decodeMotion(String? json) {
-    if (json == null) return const [];
-    final raw = jsonDecode(json) as List;
-    return raw
-        .map((p) => MotionPoint.fromJson(Map<String, dynamic>.from(p as Map)))
-        .toList();
+  Future<void> _handleSyncError(PendingTripRow trip, _OpResult result) async {
+    if (_disposed) return;
+    final now = DateTime.now();
+    final attempts = trip.uploadAttempts + 1;
+    if (result.outcome == SyncOutcome.synced) return;
+    if (result.outcome == SyncOutcome.authRequired) _authPaused = true;
+    if (result.outcome == SyncOutcome.retryLater) {
+      if (result.retryAfter != null) lastRetryAfter = result.retryAfter;
+      final deadline = now.add(result.retryAfter ?? backoffSchedule(attempts));
+      if (_retryNotBefore == null || deadline.isAfter(_retryNotBefore!)) {
+        _retryNotBefore = deadline;
+      }
+    }
+    await _db.updatePendingTrip(trip.sessionId, {
+      'status': result.outcome == SyncOutcome.failedPermanent
+          ? 'FAILED_PERMANENT'
+          : 'PENDING',
+      'last_error': result.detail ?? 'Повторим позже',
+      'upload_attempts': attempts,
+      'last_attempt_at': now.millisecondsSinceEpoch,
+    }, userId: userId);
+    if (_disposed) return;
+    _changed(trip.sessionId);
+    if (result.outcome == SyncOutcome.authRequired) {
+      onAuthRequired?.call();
+    } else if (result.outcome == SyncOutcome.retryLater) {
+      _retryTimer?.cancel();
+      final delay = _retryNotBefore!.difference(DateTime.now());
+      _retryTimer = Timer(
+        delay.isNegative ? Duration.zero : delay,
+        () => sync(),
+      );
+    }
   }
 
   static String _detailOf(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['detail'] != null) return '${data['detail']}';
-    return e.message ?? 'unknown';
+    // Validation responses can contain raw sensor input. Never persist them.
+    return 'HTTP ${e.response?.statusCode ?? 'error'}';
   }
 }
 
-// ─────────────────────────────────────────────────────────────────
-// Legacy v1 stream builder (time-sorted interleave of GPS + motion)
-// ─────────────────────────────────────────────────────────────────
+/// One chunk pass: either the number of wire chunks uploaded, or the failure.
+class _ChunkPass {
+  final int chunkCount;
+  final _OpResult? failure;
 
-class ChunkStreamBuilder {
-  /// Build the v1 `telemetry_stream` from GPS + motion points.
-  /// Format: [{t, ax, ay, az, gx, gy, gz, speed, lat, lon}, ...]
-  static List<Map<String, dynamic>> buildLegacyStream(
-      List<GpsPoint> gps, List<MotionPoint> motion, int tripStartedAtMs) {
-    final events = <(int, Map<String, dynamic>)>[];
+  const _ChunkPass({this.chunkCount = 0}) : failure = null;
+  const _ChunkPass.failedWith(_OpResult result)
+    : chunkCount = 0,
+      failure = result;
 
-    for (final p in gps) {
-      events.add((
-        p.timestampMs,
-        {
-          't': (p.timestampMs - tripStartedAtMs) / 1000.0,
-          'speed': p.speedMps,
-          'lat': p.latitude,
-          'lon': p.longitude,
-        }
-      ));
-    }
-    for (final p in motion) {
-      events.add((
-        p.timestampMs,
-        {
-          't': (p.timestampMs - tripStartedAtMs) / 1000.0,
-          'ax': p.ax,
-          'ay': p.ay,
-          'az': p.az,
-          'gx': p.gx,
-          'gy': p.gy,
-          'gz': p.gz,
-        }
-      ));
-    }
-
-    events.sort((a, b) => a.$1.compareTo(b.$1));
-    return events.map((e) => e.$2).toList();
-  }
+  SyncOutcome get outcome => failure?.outcome ?? SyncOutcome.synced;
+  String? get detail => failure?.detail;
 }

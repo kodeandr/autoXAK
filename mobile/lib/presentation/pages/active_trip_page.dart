@@ -1,291 +1,236 @@
-import 'dart:async';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../../env.dart';
+import '../../providers/recording_provider.dart';
+import '../widgets/swipe_to_stop_rail.dart';
 import '../widgets/theme.dart';
 
-/// Harsh event types
-enum HarshEvent { start, brake, bump }
-
-/// Live trip metrics state
-class TripMetrics {
-  final int elapsedSeconds;
-  final double distanceKm;
-  final double estimatedSavingsRub;
-  final int bumpCount;
-  final double smoothnessScore;
-  final bool gpsLocked;
-  final bool internetOnline;
-  final HarshEvent? lastHarshEvent;
-
-  const TripMetrics({
-    required this.elapsedSeconds,
-    required this.distanceKm,
-    required this.estimatedSavingsRub,
-    required this.bumpCount,
-    required this.smoothnessScore,
-    required this.gpsLocked,
-    required this.internetOnline,
-    this.lastHarshEvent,
-  });
-
-  TripMetrics copyWith({
-    int? elapsedSeconds,
-    double? distanceKm,
-    double? estimatedSavingsRub,
-    int? bumpCount,
-    double? smoothnessScore,
-    bool? gpsLocked,
-    bool? internetOnline,
-    HarshEvent? lastHarshEvent,
-  }) {
-    return TripMetrics(
-      elapsedSeconds: elapsedSeconds ?? this.elapsedSeconds,
-      distanceKm: distanceKm ?? this.distanceKm,
-      estimatedSavingsRub: estimatedSavingsRub ?? this.estimatedSavingsRub,
-      bumpCount: bumpCount ?? this.bumpCount,
-      smoothnessScore: smoothnessScore ?? this.smoothnessScore,
-      gpsLocked: gpsLocked ?? this.gpsLocked,
-      internetOnline: internetOnline ?? this.internetOnline,
-      lastHarshEvent: lastHarshEvent ?? this.lastHarshEvent,
-    );
-  }
-}
-
-class TripMetricsNotifier extends Notifier<TripMetrics> {
-  Timer? _ticker;
-
-  @override
-  TripMetrics build() {
-    ref.onDispose(() => _ticker?.cancel());
-    return const TripMetrics(
-      elapsedSeconds: 0,
-      distanceKm: 0.0,
-      estimatedSavingsRub: 0.0,
-      bumpCount: 0,
-      smoothnessScore: 100.0,
-      gpsLocked: false,
-      internetOnline: true,
-    );
-  }
-
-  void start() {
-    _ticker?.cancel();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      state = state.copyWith(
-        elapsedSeconds: state.elapsedSeconds + 1,
-        distanceKm: state.distanceKm + 0.003,
-        estimatedSavingsRub: state.estimatedSavingsRub + 0.08,
-        gpsLocked: true,
-      );
-    });
-  }
-
-  void stop() {
-    _ticker?.cancel();
-  }
-
-  void recordHarshEvent(HarshEvent event) {
-    state = state.copyWith(
-      smoothnessScore: (state.smoothnessScore - 5).clamp(0.0, 100.0),
-      bumpCount: event == HarshEvent.bump ? state.bumpCount + 1 : state.bumpCount,
-      lastHarshEvent: event,
-    );
-  }
-
-  void setGpsLocked(bool locked) {
-    state = state.copyWith(gpsLocked: locked);
-  }
-
-  void setInternetOnline(bool online) {
-    state = state.copyWith(internetOnline: online);
-  }
-}
-
-final tripMetricsProvider = NotifierProvider<TripMetricsNotifier, TripMetrics>(
-  TripMetricsNotifier.new,
-);
-
-/// OLED Safety Cockpit HUD for active trips
+/// Presentation only: the recording controller owns the session and sensors.
+/// Entering (or rebuilding) this page must never start a second recording.
 class ActiveTripHudPage extends ConsumerStatefulWidget {
   const ActiveTripHudPage({super.key});
 
   @override
-  ConsumerState<ActiveTripHudPage> createState() =>
-      _ActiveTripHudPageState();
+  ConsumerState<ActiveTripHudPage> createState() => _ActiveTripHudPageState();
 }
 
 class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
-  // Swipe-to-stop state
-  double _swipeDx = 0.0;
-  bool _swipeCompleted = false;
-  static const double _swipeThreshold = 0.75;
-  static const double _swipeTrackWidth = 300.0;
+  String? _localError;
+  bool _simulating = false;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(tripMetricsProvider.notifier).start();
+  Future<void> _stopTrip() async {
+    setState(() => _localError = null);
+    try {
+      final sessionId = await ref
+          .read(recordingSessionProvider.notifier)
+          .stopTrip();
+      if (!mounted) return;
+      if (sessionId == null || sessionId.isEmpty) {
+        final error = ref.read(recordingSessionProvider).error;
+        throw StateError(
+          error ?? 'Не удалось завершить поездку. Повторите свайп.',
+        );
       }
+      context.go('/trip_summary', extra: sessionId);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _localError =
+              ref.read(recordingSessionProvider).error ??
+              'Не удалось завершить поездку. Повторите свайп.';
+        });
+      }
+      // The rail needs the failure too, so it can unlock and animate back.
+      rethrow;
+    }
+  }
+
+  Future<void> _simulateBump() async {
+    if (_simulating) return;
+    setState(() {
+      _simulating = true;
+      _localError = null;
     });
-  }
-
-  @override
-  void dispose() {
-    // Don't use ref in dispose — the context is already dead
-    // The timer will be cleaned up by the Notifier's onDispose
-    super.dispose();
-  }
-
-  void _onStopTrip() {
-    ref.read(tripMetricsProvider.notifier).stop();
-    context.go('/trip_summary');
-  }
-
-  Color _borderGlowColor(TripMetrics metrics) {
-    if (metrics.lastHarshEvent == HarshEvent.brake) {
-      return AppTheme.colorAccentRed;
+    try {
+      await ref.read(recordingSessionProvider.notifier).simulateBump();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _localError = 'Не удалось отправить тестовое событие.');
+      }
+    } finally {
+      if (mounted) setState(() => _simulating = false);
     }
-    if (metrics.smoothnessScore < 60) {
-      return AppTheme.colorAccentYellow;
-    }
-    return AppTheme.colorAccentGreen;
   }
 
   @override
   Widget build(BuildContext context) {
-    final metrics = ref.watch(tripMetricsProvider);
-    final glowColor = _borderGlowColor(metrics);
+    final recording = ref.watch(recordingSessionProvider);
+    final metrics = recording.metrics;
+    final error = _localError ?? recording.error;
 
     return Scaffold(
-      backgroundColor: AppTheme.colorBgOLED,
+      backgroundColor: AppTheme.colorBgRoot,
       body: SafeArea(
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          decoration: BoxDecoration(
-            border: Border.all(color: glowColor.withValues(alpha: 0.5), width: 1.5),
-          ),
-          child: Column(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        _buildTimerBlock(metrics),
-                        const SizedBox(height: 24),
-                        _buildSensorPills(metrics),
-                        const SizedBox(height: 24),
-                        _buildSavingsBlock(metrics),
-                        const SizedBox(height: 24),
-                        _buildLiveMetrics(metrics),
-                        if (AppEnvironment.enableDemoSimulator) ...[
-                          const SizedBox(height: 24),
-                          _buildDemoSimulatorPanel(ref),
+        child: Padding(
+          padding: const EdgeInsets.all(AppTheme.pageMargin),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildTopBlock(recording),
+                      const SizedBox(height: 20),
+                      _buildSavingsBlock(metrics),
+                      const SizedBox(height: 20),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildLiveMetrics(metrics),
+                          if (error != null) ...[
+                            const SizedBox(height: 10),
+                            _buildError(error),
+                          ],
+                          if (AppEnvironment.enableDemoSimulator) ...[
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  recording.isRecording &&
+                                      !recording.isBusy &&
+                                      !_simulating
+                                  ? _simulateBump
+                                  : null,
+                              icon: const Icon(
+                                Icons.science_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Тест: неровность'),
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          SwipeToStopRail(
+                            enabled: recording.isRecording && !recording.isBusy,
+                            onStop: _stopTrip,
+                          ),
                         ],
-                        const SizedBox(height: 32),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBlock(RecordingState recording) {
+    final metrics = recording.metrics;
+    final minutes = (metrics.elapsedSeconds ~/ 60).toString().padLeft(2, '0');
+    final seconds = (metrics.elapsedSeconds % 60).toString().padLeft(2, '0');
+    final status = recording.isBusy
+        ? 'Обработка поездки…'
+        : recording.isRecording
+        ? 'Поездка активна'
+        : 'Нет активной поездки';
+    final statusColor = recording.isRecording
+        ? AppTheme.colorAccentGreen
+        : AppTheme.colorTextSecondary;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('$minutes:$seconds', style: AppTheme.tripTimerStyle),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          children: [
+            Icon(Icons.circle, size: 7, color: statusColor),
+            Text(
+              status,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: statusColor,
               ),
-              _buildSwipeToStopRail(),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: AppTheme.colorBgCard,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.colorBorderCard),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.location_on_outlined,
+                size: 18,
+                color: AppTheme.colorTextSecondary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  metrics.gpsLocked ? 'GPS\nподключен' : 'GPS\nпоиск…',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
             ],
           ),
         ),
-      ),
+        const SizedBox(height: 4),
+        const Text(
+          'Влияет на точность итога',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 11.5, color: AppTheme.colorTextSecondary),
+        ),
+      ],
     );
   }
 
-  Widget _buildTimerBlock(TripMetrics metrics) {
-    final minutes =
-        (metrics.elapsedSeconds ~/ 60).toString().padLeft(2, '0');
-    final seconds = (metrics.elapsedSeconds % 60).toString().padLeft(2, '0');
-
-    return Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: AppTheme.colorAccentGreen.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-                color: AppTheme.colorAccentGreen.withValues(alpha: 0.4)),
+  Widget _buildSavingsBlock(TripMetrics metrics) {
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 24),
+      child: Column(
+        children: [
+          Text(
+            'Расчетная экономия',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, color: AppTheme.colorTextSecondary),
           ),
-          child: const Text(
-            'Поездка активна',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.colorAccentGreen,
+          SizedBox(height: 8),
+          // No locally invented economy: the server calculates the trip result.
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              '${metrics.estimatedSavingsRub.toStringAsFixed(2)} ₽',
+              style: AppTheme.tripSavingsStyle,
             ),
           ),
-        ),
-        const SizedBox(height: 16),
-        Text(
-          '$minutes:$seconds',
-          style: const TextStyle(
-            fontSize: 72,
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
-            color: AppTheme.colorTextPrimary,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSensorPills(TripMetrics metrics) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _buildSensorPill(
-          icon: Icons.gps_fixed,
-          label: metrics.gpsLocked ? 'GPS: ОК' : 'GPS: Поиск',
-          color: metrics.gpsLocked
-              ? AppTheme.colorAccentGreen
-              : AppTheme.colorAccentYellow,
-        ),
-        const SizedBox(width: 10),
-        _buildSensorPill(
-          icon: Icons.signal_cellular_alt,
-          label: metrics.internetOnline ? 'Онлайн' : 'Офлайн',
-          color: metrics.internetOnline
-              ? AppTheme.colorAccentGreen
-              : AppTheme.colorAccentYellow,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSensorPill({
-    required IconData icon,
-    required String label,
-    required Color color,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: color, size: 14),
-          const SizedBox(width: 6),
+          SizedBox(height: 10),
           Text(
-            label,
+            'Оценка ожидает расчета на сервере',
+            textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: color,
+              fontSize: 12,
+              height: 1.5,
+              color: AppTheme.colorTextSecondary,
             ),
           ),
         ],
@@ -293,43 +238,22 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     );
   }
 
-  Widget _buildSavingsBlock(TripMetrics metrics) {
-    return Column(
-      children: [
-        const Text(
-          'Расчетная экономия',
-          style: TextStyle(
-            fontSize: 14,
-            color: AppTheme.colorTextSecondary,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '${metrics.estimatedSavingsRub.toStringAsFixed(2)} ₽',
-          style: const TextStyle(
-            fontSize: 52,
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
-            color: AppTheme.colorAccentGreen,
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildLiveMetrics(TripMetrics metrics) {
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
           child: _buildMetricCell(
-            label: 'Расстояние',
+            icon: Icons.route_outlined,
+            label: 'Дистанция',
             value: '${metrics.distanceKm.toStringAsFixed(2)} км',
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: _buildMetricCell(
-            label: 'Удары',
+            icon: Icons.show_chart,
+            label: 'Неровности',
             value: '${metrics.bumpCount}',
           ),
         ),
@@ -338,186 +262,63 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
   }
 
   Widget _buildMetricCell({
+    required IconData icon,
     required String label,
     required String value,
   }) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: const Color(0xFF0A0A0A),
+        color: AppTheme.colorBgCard,
         borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-        border: Border.all(
-            color: AppTheme.colorBorderSubtle),
+        border: Border.all(color: AppTheme.colorBorderCard),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: AppTheme.colorTextSecondary,
-            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Icon(icon, size: 18, color: AppTheme.colorTextSecondary),
           ),
           const SizedBox(height: 6),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: AppTheme.tripMetricStyle),
           ),
+          const SizedBox(height: 6),
+          Text(label, style: Theme.of(context).textTheme.labelSmall),
         ],
       ),
     );
   }
 
-  Widget _buildDemoSimulatorPanel(WidgetRef ref) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppTheme.colorAccentYellow.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-        border: Border.all(
-            color: AppTheme.colorAccentYellow.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Dev Simulator',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppTheme.colorAccentYellow,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              _buildSimButton(
-                label: 'Harsh Start',
-                onTap: () => ref
-                    .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(HarshEvent.start),
-              ),
-              const SizedBox(width: 8),
-              _buildSimButton(
-                label: 'Harsh Brake',
-                onTap: () => ref
-                    .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(HarshEvent.brake),
-              ),
-              const SizedBox(width: 8),
-              _buildSimButton(
-                label: 'Bump',
-                onTap: () => ref
-                    .read(tripMetricsProvider.notifier)
-                    .recordHarshEvent(HarshEvent.bump),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSimButton({
-    required String label,
-    required VoidCallback onTap,
-  }) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: AppTheme.colorAccentYellow.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 11,
-                color: AppTheme.colorAccentYellow,
-              ),
-            ),
-          ),
+  Widget _buildError(String message) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.colorBgCard,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppTheme.colorBorderCard),
         ),
-      ),
-    );
-  }
-
-  Widget _buildSwipeToStopRail() {
-    final progress = (_swipeDx / _swipeTrackWidth).clamp(0.0, 1.0);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-      color: const Color(0xFF0A0A0A),
-      child: GestureDetector(
-        onHorizontalDragUpdate: (details) {
-          if (_swipeCompleted) return;
-          setState(() {
-            _swipeDx = (_swipeDx + details.delta.dx).clamp(0.0, _swipeTrackWidth);
-          });
-        },
-        onHorizontalDragEnd: (details) {
-          if (_swipeCompleted) return;
-          if (progress >= _swipeThreshold) {
-            setState(() => _swipeCompleted = true);
-            _onStopTrip();
-          } else {
-            setState(() => _swipeDx = 0.0);
-          }
-        },
-        child: Container(
-          height: 56,
-          decoration: BoxDecoration(
-            color: AppTheme.colorBgCard,
-            borderRadius: BorderRadius.circular(28),
-          ),
-          child: Stack(
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 50),
-                width: 56 + (_swipeTrackWidth * progress),
-                decoration: BoxDecoration(
-                  color: AppTheme.colorAccentRed.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(28),
-                ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(
+              Icons.error_outline,
+              size: 18,
+              color: AppTheme.colorAccentRed,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                message,
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              Positioned(
-                left: _swipeDx,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 56,
-                  decoration: BoxDecoration(
-                    color: AppTheme.colorAccentRed,
-                    borderRadius: BorderRadius.circular(28),
-                  ),
-                  child: const Icon(
-                    Icons.stop,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-              Positioned.fill(
-                child: Center(
-                  child: Text(
-                    progress < 0.3 ? 'Проведите для остановки →' : 'Отпустите для остановки',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: Colors.white.withValues(alpha: 0.6),
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

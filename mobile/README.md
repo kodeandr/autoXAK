@@ -1,6 +1,6 @@
 # AutoXAK Mobile — Cockpit Telemetry & Safety Analysis
 
-**Status:** Milestone 5 — M4 cleanup, production build check, end-to-end verification, field-test protocol ready.
+**Status:** Stage D — release polish: branded identity, release log hygiene (152-ФЗ), dead-code cleanup, field-test protocol ready.
 
 ## Architecture Overview
 
@@ -28,12 +28,12 @@
 
 **Core Modules:**
 - **Auth** — Guest → Login/Register → JWT Bearer token + 429 rate-limit backoff
-- **Offline Sync** — SQLite 1Hz GPS + 50Hz motion dual-buffer, immutable chunks, server idempotence (trip_id hash)
+- **Offline Sync** — SQLite dual buffer (**50 Hz motion + 1 Hz GPS**), immutable chunks, server idempotence (trip_id hash)
 - **Recordings** — v2 Chunked API (`/api/v2/trips/*`), vehicle profile, GPS + motion fusion
 - **Analytics** — v1 Dashboard + history (`/api/v1/users/*`), period summaries, trip snapshots
 - **Crash Recovery** — 12h stale-trip finalization, duplicate detection via chunk hash
 - **Persistent Notification** — Always-on HUD, offline queue badge, real-time sensor telemetry
-- **Contract Testing** — 52 DTO roundtrip + schema validation tests vs OpenAPI schema
+- **Contract Testing** — DTO roundtrip + schema validation tests vs the OpenAPI schema
 
 ---
 
@@ -81,7 +81,7 @@ flutter run --debug                   # Explicit debug build
 ### 2. Run Full Test Suite
 
 ```bash
-flutter test                          # 102 tests: 52 contract + 50 widget/unit
+flutter test                          # 213 tests: contract, pipeline, widget & unit
 flutter test --coverage               # Generates coverage/lcov.info
 ```
 
@@ -166,7 +166,7 @@ flutter build ipa --release
 | Variable       | Dev Default                | Prod Value       | Usage                         |
 |---|---|---|---|
 | `FLAVOR`       | `dev` (implicit)           | `prod`           | API endpoint, simulator mode  |
-| `API_HOST`     | `http://localhost:8000`   | `https://autoxak.ru` | Backend API base URL   |
+| `API_HOST`     | `http://localhost:8000`   | `https://autoxak.ru` (via `--dart-define=FLAVOR=prod`) | Backend API base URL   |
 | `DEVICE_ID`    | Generated on first run     | Persisted in keychain | Device fingerprint for idempotence |
 
 ### Android Native Config
@@ -175,9 +175,15 @@ flutter build ipa --release
 - **minSdk:** 24 (Android 7.0, 2016+)
 - **ForegroundService:** Kotlin, runs always during trip recording
 - **Permissions:**
-  - `ACCESS_FINE_LOCATION` (GPS)
-  - `ACCESS_COARSE_LOCATION` (network-based fallback)
-  - `FOREGROUND_SERVICE` (persistent notification)
+  - `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` (GPS + fallback)
+  - `ACCESS_BACKGROUND_LOCATION` (recording with the screen locked)
+  - `ACTIVITY_RECOGNITION` (motion activity)
+  - `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_LOCATION` (persistent notification)
+  - `HIGH_SAMPLING_RATE_SENSORS` (50 Hz IMU)
+  - `POST_NOTIFICATIONS`, `WAKE_LOCK`, `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`
+  - `INTERNET`
+
+No calendar, contacts, body-sensor or storage permissions are declared.
 
 ### iOS Native Config
 
@@ -188,9 +194,10 @@ flutter build ipa --release
   - `motion` — MotionActivity always-on
 - **Permissions (Info.plist):**
   - `NSLocationWhenInUseUsageDescription` — in-trip permission prompt
-  - `NSLocationAlwaysAndWhenInUseUsageDescription` — persistent location
-  - `NSMotionUsageDescription` — accelerometer access
-  - `NSCalendarsUsageDescription` — trip metadata (optional)
+  - `NSLocationAlwaysAndWhenInUseUsageDescription` — persistent background location
+  - `NSMotionUsageDescription` — accelerometer and gyroscope access
+
+> The app requests **no calendar, contacts, health or body-sensor access**.
 
 ---
 
@@ -244,7 +251,7 @@ This avoids Gradle path encoding errors and ensures `flutter build apk` succeeds
 ### Offline Flow
 
 1. **Trip Start** — Write to SQLite `pending_trips` + start ForegroundService
-2. **Recording** — 1Hz GPS + 50Hz motion → TelemetryBuffer → immutable 500-point chunks
+2. **Recording** — **50 Hz motion + 1 Hz GPS** → TelemetryBuffer → immutable 500-point chunks
 3. **Network Loss** — Queue persists in SQLite, notification stays visible
 4. **Network Restore** → OfflineSyncEngine wakes, resumes chunk upload
 5. **Trip Complete** — POST `/trips/{trip_id}/complete`, then sync all chunks before closing session
@@ -257,11 +264,25 @@ This avoids Gradle path encoding errors and ensures `flutter build apk` succeeds
 
 ---
 
+## Privacy & Release Log Hygiene (152-ФЗ)
+
+- **Policy link** — `PrivacyPolicyLink` (`lib/presentation/widgets/privacy_policy_link.dart`)
+  opens **https://autoxak.ru/privacy** in the external browser. It is shown on the
+  welcome screen, under the login/registration form and in the garage.
+- **No PII in logs** — release builds never print coordinates, tokens or payloads.
+  The few remaining diagnostics are gated behind `kDebugMode` + `debugPrint` and
+  log only the error *type*. `avoid_print` is enabled in `analysis_options.yaml`,
+  so a raw `print()` fails `flutter analyze --fatal-infos`.
+- **Native logs** — Kotlin `Log.d/i/w/e` calls carry only lifecycle state
+  ("Starting sensor collection", buffer sizes). Swift emits no `print`/`NSLog`.
+
+---
+
 ## Field Test Protocol (Russian Road Test)
 
 See [`FIELD_TEST_CHECKLIST.md`](./FIELD_TEST_CHECKLIST.md) for step-by-step instructions.
 
-**TL;DR:** 15+ minute drive with locked screen, airplane mode, poor network → verify persistent notification, 1Hz GPS/50Hz motion chunks, force-kill recovery, post-drive sync.
+**TL;DR:** 15+ minute drive with locked screen, airplane mode, poor network → verify persistent notification, 50 Hz motion + 1 Hz GPS chunks, force-kill recovery, post-drive sync.
 
 ---
 
@@ -283,20 +304,20 @@ See [`FIELD_TEST_CHECKLIST.md`](./FIELD_TEST_CHECKLIST.md) for step-by-step inst
 ```
 mobile/
 ├── lib/
-│   ├── env.dart                                 # Flavor config (dev/prod)
+│   ├── env.dart                                 # Flavor config (dev/prod, API host)
 │   ├── main.dart                                # App entry point, theming
 │   ├── data/
 │   │   ├── datasources/
 │   │   │   ├── local/
-│   │   │   │   ├── app_database.dart            # SQLite migrations, schema
+│   │   │   │   ├── app_database.dart            # SQLite schema, migrations, queues
 │   │   │   │   └── secure_storage.dart          # Keychain/Keystore token storage
 │   │   │   └── remote/
 │   │   │       ├── auth_api.dart                # Auth endpoints
-│   │   │       ├── dio_client.dart              # HTTP client, interceptors
-│   │   │       ├── profile_api.dart             # User profile, dashboard
+│   │   │       ├── dio_client.dart              # HTTP client, Bearer + 401 interceptors
+│   │   │       ├── profile_api.dart             # Profile, dashboard, history
 │   │   │       └── recordings_api.dart          # v2 Recordings + v1 legacy API
 │   │   ├── models/
-│   │   │   ├── auth_dto.dart                    # ✓ Contract tests (not wired to live APIs)
+│   │   │   ├── auth_dto.dart                    # ✓ Contract tests
 │   │   │   ├── recording_dto.dart               # ✓ Contract tests
 │   │   │   └── analytics_dto.dart               # ✓ Contract tests
 │   │   ├── repositories_impl/
@@ -305,59 +326,78 @@ mobile/
 │   │   └── services/
 │   │       ├── offline_sync_engine.dart         # Chunk upload orchestration
 │   │       ├── crash_recovery_manager.dart      # Stale trip finalization
-│   │       ├── telemetry_buffer.dart            # 1Hz GPS / 50Hz motion dual buffer
-│   │       └── chunk_builder.dart               # GPS + motion chunk assembly
-│   ├── domain/
-│   │   ├── models/
-│   │   │   ├── auth_session.dart
-│   │   │   ├── sensor_reading.dart              # GPS point, motion point, chunk schema
-│   │   │   └── trip.dart
-│   │   └── repositories/
-│   │       └── auth_repository.dart             # Abstract contract
+│   │       ├── telemetry_buffer.dart            # 50 Hz motion / 1 Hz GPS dual buffer
+│   │       ├── chunk_builder.dart               # GPS + motion chunk assembly
+│   │       └── chunk_stream_builder.dart        # Streamed chunking from SQLite
+│   ├── domain/models/                           # Plain, codegen-free models
+│   │   ├── auth_exception.dart
+│   │   ├── auth_session.dart
+│   │   ├── dashboard_snapshot.dart
+│   │   ├── history_data.dart
+│   │   ├── sensor_reading.dart                  # GPS point, motion point, chunk schema
+│   │   ├── trip_result.dart
+│   │   └── vehicle_catalog.dart
+│   ├── infrastructure/native/
+│   │   └── sensor_bridge.dart                   # Method/EventChannel bridge to native
 │   ├── presentation/
+│   │   ├── routes/app_router.dart               # go_router + auth route guard
 │   │   ├── pages/
 │   │   │   ├── auth_page.dart                   # Welcome + login/register/guest
 │   │   │   ├── dashboard_page.dart              # Pre-trip savings, trip count
-│   │   │   ├── active_trip_hud_page.dart        # Real-time HUD + recording indicator
+│   │   │   ├── active_trip_page.dart            # Real-time HUD + swipe-to-stop
 │   │   │   ├── trip_summary_page.dart           # Post-trip results, sync status
-│   │   │   └── history_page.dart                # Trip list, detail modal, retry/delete
-│   │   ├── providers/
-│   │   │   ├── auth_provider.dart               # Auth state (Riverpod)
-│   │   │   ├── dashboard_provider.dart          # Dashboard data + cache
-│   │   │   ├── analytics_provider.dart          # History + detail fetch
-│   │   │   └── trip_detail_provider.dart        # Single trip state
+│   │   │   ├── garage_page.dart                 # Vehicle catalog / manual profile
+│   │   │   ├── history_page.dart                # Trip list, progress chart, retry/delete
+│   │   │   └── permissions_page.dart            # Location + notification prompts
 │   │   └── widgets/
-│   │       ├── theme.dart                       # Theming (SF Pro Display, colors)
-│   │       ├── persistent_notification.dart     # Android/iOS notification UI
-│   │       ├── offline_queue_badge.dart         # Pending trip count badge
-│   │       └── safety_hud_widgets.dart          # Cockpit HUD components
-│   └── constants/
-│       └── app_constants.dart                   # API endpoints, timeouts, thresholds
+│   │       ├── theme.dart                       # Design tokens shared with the web app
+│   │       ├── privacy_policy_link.dart         # 152-ФЗ «Политика обработки ПДн»
+│   │       ├── progress_chart_card.dart         # Savings / smoothness chart
+│   │       └── swipe_to_stop_rail.dart          # Accessible swipe-to-stop control
+│   └── providers/                               # Riverpod graph
+│       ├── auth_provider.dart
+│       ├── dashboard_provider.dart
+│       ├── analytics_provider.dart
+│       ├── database_provider.dart
+│       ├── recording_provider.dart
+│       ├── recovery_provider.dart
+│       ├── sync_provider.dart
+│       └── vehicle_provider.dart
 ├── test/
 │   ├── contract/
-│   │   ├── auth_contract_test.dart              # 20 tests: auth endpoints + error cases
-│   │   ├── recordings_v2_contract_test.dart     # 20 tests: v2 trips, chunks, vehicle
-│   │   └── analytics_contract_test.dart         # 12 tests: dashboard, history, analytics
-│   ├── auth_repository_test.dart                # 5 tests: guest/login/register flow
-│   ├── offline_sync_test.dart                   # 11 tests: sync engine, crash recovery
-│   ├── presentation/pages/
-│   │   ├── auth_page_test.dart
-│   │   ├── dashboard_page_test.dart
-│   │   ├── history_page_test.dart
-│   │   ├── trip_summary_page_test.dart
-│   │   └── active_trip_hud_test.dart
+│   │   ├── auth_contract_test.dart              # auth endpoints + error cases
+│   │   ├── recordings_v2_contract_test.dart     # v2 trips, chunks, vehicle
+│   │   ├── analytics_contract_test.dart         # dashboard, history, analytics
+│   │   ├── dashboard_parsers_test.dart
+│   │   └── history_parsers_test.dart
+│   ├── presentation/
+│   │   ├── pages/                               # auth, dashboard, garage, history, ...
+│   │   └── swipe_to_stop_rail_test.dart
+│   ├── auth_recording_lifecycle_test.dart
+│   ├── auth_repository_test.dart
+│   ├── auth_stage_c1_test.dart
+│   ├── database_v2_test.dart
+│   ├── offline_sync_test.dart
+│   ├── recording_pipeline_test.dart
+│   ├── sensor_bridge_test.dart
+│   ├── sensor_models_test.dart
+│   ├── vehicle_persistence_test.dart
 │   └── widget_test.dart                         # Smoke test
 ├── android/
 │   ├── app/src/main/
 │   │   ├── AndroidManifest.xml                  # Permissions, ForegroundService config
+│   │   ├── res/mipmap-*/                        # Brand launcher icon (legacy + adaptive)
 │   │   └── kotlin/com/autoxak/mobile/
-│   │       └── ForegroundServiceBridge.kt       # Native service lifecycle
+│   │       ├── MainActivity.kt                  # Channel registration
+│   │       ├── sensors/SensorCollector.kt       # 50 Hz IMU + 1 Hz GPS
+│   │       └── services/RecordingForegroundService.kt
 │   └── gradle.properties                        # android.overridePathCheck=true
 ├── ios/
-│   ├── Runner/
-│   │   ├── GeneratedPluginRegistrant.swift      # Plugin registration
-│   │   └── Runner-Bridging-Header.h             # Swift/Objc interop
-│   └── Runner.xcodeproj/
+│   └── Runner/
+│       ├── AppDelegate.swift
+│       ├── SceneDelegate.swift
+│       ├── SensorStreamManager.swift            # CoreMotion + CoreLocation
+│       └── Assets.xcassets/AppIcon.appiconset/  # Brand app icon
 ├── pubspec.yaml                                 # Dependencies, build config
 └── README.md                                    # This file
 ```
@@ -401,4 +441,4 @@ flutter test --no-pub || exit 1
 - **Backend Repo:** `app/api/auth.py`, `app/schemas/recordings.py`, `app/main.py`
 - **OpenAPI Schema:** Auto-generated at `/api/openapi.json` on running backend
 - **Field Test:** [`FIELD_TEST_CHECKLIST.md`](./FIELD_TEST_CHECKLIST.md)
-- **Status:** M5 (ready for production release after field test + minor hardening)
+- **Status:** Stage D complete — ready for field testing on real devices

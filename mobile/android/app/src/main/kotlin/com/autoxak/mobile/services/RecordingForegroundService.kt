@@ -31,7 +31,6 @@ class RecordingForegroundService : Service() {
     private val TAG = "RecordingService"
     private val NOTIFICATION_ID = 1
     private val CHANNEL_ID = "com.autoxak.mobile.recording"
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -42,9 +41,18 @@ class RecordingForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "Service started with intent action: ${intent?.action}")
 
+        if (intent == null && sensorCollector == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         when (intent?.action) {
             ACTION_START -> {
-                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: ""
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)
+                if (sessionId.isNullOrBlank()) {
+                    if (sensorCollector == null) stopSelf()
+                    return if (sensorCollector == null) START_NOT_STICKY else START_STICKY
+                }
                 startRecording(sessionId)
             }
             ACTION_STOP -> {
@@ -54,7 +62,7 @@ class RecordingForegroundService : Service() {
         }
 
         // Restart if killed by system (while recording)
-        return START_STICKY
+        return if (sensorCollector != null) START_STICKY else START_NOT_STICKY
     }
 
     private fun startRecording(sessionId: String) {
@@ -126,11 +134,12 @@ class RecordingForegroundService : Service() {
     }
 
     private fun sendEventToDart(event: Map<String, Any>) {
-        // Dispatch on main thread to reach EventChannel
-        mainHandler.post {
-            eventSink?.success(event)
+        if (pendingBatches.size == MAX_PENDING_BATCHES) {
+            pendingBatches.removeFirst()
+            Log.w(TAG, "Pending sensor queue full; oldest batch evicted")
         }
-        Log.d(TAG, "Sensor event dispatched: ${event.keys}")
+        pendingBatches.addLast(event)
+        drainPendingBatches()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -148,10 +157,32 @@ class RecordingForegroundService : Service() {
 
         @Volatile private var isServiceRecording = false
         private var eventSink: EventChannel.EventSink? = null
+        private val mainHandler = Handler(Looper.getMainLooper())
+        // Process-local, bounded backlog survives Activity/service recreation, not process death.
+        private const val MAX_PENDING_BATCHES = 64
+        private val pendingBatches = java.util.ArrayDeque<Map<String, Any>>()
 
         fun setEventSink(sink: EventChannel.EventSink?) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                mainHandler.post { setEventSink(sink) }
+                return
+            }
             eventSink = sink
-            Log.d("RecordingService", "Event sink set to ${if (sink != null) "active" else "null"}")
+            drainPendingBatches()
+        }
+
+        private fun drainPendingBatches() {
+            val sink = eventSink ?: return
+            while (pendingBatches.isNotEmpty()) {
+                try {
+                    sink.success(pendingBatches.first())
+                    pendingBatches.removeFirst()
+                } catch (error: RuntimeException) {
+                    eventSink = null
+                    Log.w("RecordingService", "Event sink detached; retaining pending batches")
+                    return
+                }
+            }
         }
 
         /** True only while the service is actively collecting sensor data. */

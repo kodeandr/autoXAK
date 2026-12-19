@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/presentation/pages/auth_page.dart';
+import 'package:mobile/presentation/widgets/privacy_policy_link.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 
 void main() {
@@ -62,6 +63,28 @@ void main() {
 
       // Error message should appear
       expect(find.byWidgetPredicate((w) => w is Text && w.data?.contains('символ') == true), findsAny);
+    });
+
+    testWidgets('152-ФЗ privacy link is reachable before login',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const AuthPage(),
+          ),
+        ),
+      );
+
+      // Welcome screen: the policy is reachable before any registration.
+      expect(find.byType(PrivacyPolicyLink), findsOneWidget);
+      expect(find.text('Политика обработки ПДн'), findsOneWidget);
+      expect(kPrivacyPolicyUrl, 'https://autoxak.ru/privacy');
+
+      // Login form keeps it reachable next to the submit button.
+      await tester.tap(find.byType(OutlinedButton).first);
+      await tester.pumpAndSettle();
+      expect(find.byType(PrivacyPolicyLink), findsOneWidget);
     });
   });
 }

@@ -1,4 +1,162 @@
-# Milestone 2 Continuation — Resolution Log
+# Mobile Continuation Log
+
+> This file started as the Milestone 2 resolution log. The Stage A–E history
+> below is appended newest-last; start from the last section for current state.
+> **Current state: Stages E1 + E2 complete — ready for the final Astra re-audit
+> and the field test.**
+
+## Stage E2 — Red Team UI / Timezone / Garage P2 Fixes
+
+**Branch:** `feat/mobile-app` (on top of the Stage E1 commit `f1642fe`)  
+**Scope:** only files under `mobile/` — `app/`, `static/` and `data/` untouched.
+
+### 1. P2-2 — Honest `RECORDED` status on the trip summary
+
+`TripResult` now parses the server's own `status`, and `TripSummaryPage` keeps
+two promises apart: **the trip reached the server** and **money was credited**.
+
+- `RECORDED` (or any payload without `cost_savings_rub`, e.g.
+  `insufficient_observations`) renders «Поездка сохранена» +
+  «Недостаточно данных для расчёта». It never says «Выгода сохранена» and never
+  promotes a stray figure.
+- `PROCESSED` with a calculated saving renders «Выгода сохранена» + the amount.
+- Both send buttons (`PENDING` «Отправить сейчас» and `FAILED_PERMANENT`
+  «Повторить отправку») go through the targeted `retryQueuedTrip` and share one
+  `_syncing` guard: a double-tap cannot start two drains, and the button
+  disables while a send is in flight.
+
+### 2. P2-3 — Live UI invalidation after a background sync
+
+The engine's `changes` stream (Stage E1) is now actually consumed:
+
+- `refreshAfterSyncChange(ref, sessionId, [userId])` invalidates the queue
+  (count / list / status label), `localTripProvider(sessionId)`, history,
+  `analyticsPeriodProvider`, `progressPointsProvider` and both dashboard
+  providers.
+- `main.dart` subscribes app-wide, re-binding whenever the owner-scoped engine
+  is swapped on login/logout. A drain the user never started (connectivity
+  regained, retry timer) now refreshes the screens.
+- `TripSummaryPage` subscribes too, so a trip credited in the background leaves
+  the «ожидает отправки» state in place instead of after a manual rebuild.
+- `attemptSyncForTrip` no longer fails the screen if the post-attempt read-back
+  throws: the engine's own `changes` event is the source of truth.
+
+### 3. P2-5 — UTC offset sign
+
+`DateTime.timeZoneOffset` is already east-positive. The leading minus in
+`dashboard_provider.dart` and `analytics_provider.dart` turned Moscow into
+`-180` and UTC+13 into `-780`, outside the server's `[-720, +840]` window —
+i.e. an HTTP 422 instead of a progress payload. Removed in both.
+
+### 4. P2-6 — No lifetime fallback under a 7/30-day heading
+
+`HistoryPage`'s summary card is now scoped strictly to the selected window:
+period savings, trip count and distance come only from `/analytics/period`.
+When that call fails the card reads «нет данных» rather than borrowing
+`dashboard.totalSavingsRub` (which would present a lifetime figure under a
+7-day heading). A failed `/progress` call now passes
+`ProgressSnapshot(days: _timePeriod)` instead of a hardcoded `7`, so the chart's
+error state names the window the user actually selected.
+
+### 5. P2-7 — Garage dropdown codes and the Russian decimal comma
+
+- The fuel / transmission / drivetrain / body-type dropdowns now carry the raw
+  wire codes (`diesel`, `MT`, …) as their `value`. Passing a localized label
+  failed `options.contains(value)` and `safeValue` silently snapped the control
+  back to the first entry, so a chosen diesel or gearbox was lost.
+- Both fuel fields normalize `,` → `.` before parsing: `8,7` from a Russian iOS
+  keyboard saves as `8.7`.
+- On the registry tab the passport rate is used **only when the field is
+  empty**. A non-empty but invalid or out-of-range value (e.g. `999`) now shows
+  «Расход: укажите число от 0 до 100 л/100 км (например, 8,7).» instead of
+  silently substituting the passport figure. Same message on the manual tab.
+
+### 6. Verification
+
+- `flutter analyze --fatal-infos` → **No issues found!**
+- `flutter test` → **all tests passed (246)**, up from 227. New coverage:
+  `RECORDED` never says «Выгода сохранена», the double-tap retry guard, a
+  `changes` event refreshing the page in place, `refreshAfterSyncChange`
+  invalidation, `+180`-style east-positive offsets on the wire for both
+  providers, no lifetime fallback on `HistoryPage`, and the garage
+  diesel/transmission selection plus `8,7` parsing on both tabs.
+- `flutter build apk --dart-define=FLAVOR=prod --debug` → built successfully.
+
+### Post-Demo-Day backend follow-ups (out of `mobile/` scope)
+
+1. **`https://autoxak.ru/privacy` still 404s** — carried over from Stage D.
+2. **`app/main.py:1053–1054`** uses the *upload* timestamp instead of the v2
+   trip's `started_at_ms` when attributing a long offline trip to a day. A trip
+   recorded offline and uploaded days later is credited to the wrong period.
+   Needs a backend change; the client half (honest period figures) is done here.
+
+---
+
+## Stage D — Release Polish (final stage before field testing)
+
+**Branch:** `feat/mobile-app` (on top of `feecaee`)  
+**Scope:** only files under `mobile/` — `app/`, `static/` and `data/` untouched.
+
+### 1. Security & 152-ФЗ (logs and privacy)
+
+- **Audit result:** no GPS coordinates or auth tokens were ever written to logs.
+  Every Kotlin `Log.d/i/w/e` call in `SensorCollector.kt` and
+  `RecordingForegroundService.kt` carries lifecycle state only ("Starting sensor
+  collection at 50 Hz (IMU) + 1 Hz GPS", buffer sizes, provider names). Swift
+  (`AppDelegate`, `SceneDelegate`, `SensorStreamManager`) emits no `print`/`NSLog`.
+- **Dart:** the four raw `print()` calls in `infrastructure/native/sensor_bridge.dart`
+  became `_logError()`, which is gated by `kDebugMode` and prints only the error
+  *runtime type* via `debugPrint` — never the payload.
+- **Lint:** `avoid_print` restored to `true` in `analysis_options.yaml`; a raw
+  `print()` now fails `flutter analyze --fatal-infos`.
+- **Privacy link:** `lib/presentation/widgets/privacy_policy_link.dart` opens
+  **https://autoxak.ru/privacy** in the external browser (no in-app webview, so
+  the app cannot observe or log the user's navigation). Shown on the welcome
+  screen, under the login/registration form, and in the garage.
+
+### 2. Branding (`autoXAK`)
+
+- `android:label` → `autoXAK` in `AndroidManifest.xml`.
+- `CFBundleDisplayName` / `CFBundleName` → `autoXAK` in `ios/Runner/Info.plist`.
+- `pubspec.yaml` description no longer says "A new Flutter project.".
+- **Launcher icons** were Flutter's default blue placeholders on both platforms.
+  Regenerated from `static/icon-512.png`:
+  - Android legacy `mipmap-{mdpi..xxxhdpi}/ic_launcher.png` (48–192 px),
+  - Android adaptive `mipmap-anydpi-v26/ic_launcher.xml` + per-density
+    `ic_launcher_background.png` (flat brand `#05070C`) and a transparent
+    `ic_launcher_foreground.png` with the mark inside the 66 dp safe zone,
+  - iOS `AppIcon.appiconset` — every size in `Contents.json`, flattened to RGB
+    because App Store icons must be opaque.
+
+### 3. Dead code & docs
+
+- Removed `createAuthenticatedDioClient` (fixed-token client, zero callers) and
+  its now-unused `env.dart` import.
+- Deleted four never-imported model files: `domain/models/analytics.dart`,
+  `analytics_data.dart`, `vehicle.dart`, `active_trip_state.dart` (342 lines).
+  The live equivalents are `analytics_dto.dart`, `history_data.dart`,
+  `dashboard_snapshot.dart` and `vehicle_catalog.dart`.
+- `README.md`: sampling rates stated once as **50 Hz motion + 1 Hz GPS**; the
+  phantom `NSCalendarsUsageDescription` and the "body sensor / calendar" wording
+  removed; the Android permission list now mirrors `AndroidManifest.xml`; the
+  project tree rewritten against the real files; test count corrected to 213;
+  new "Privacy & Release Log Hygiene (152-ФЗ)" section.
+- `url_launcher` added for the external-browser policy link.
+
+### 4. Verification
+
+- `flutter analyze --fatal-infos` → **No issues found!**
+- `flutter test` → **all tests passed** (213 baseline + 1 new privacy-link test).
+
+### Known follow-up (outside the `mobile/` scope)
+
+`https://autoxak.ru/privacy` is **not served yet**: the backend only exposes
+`/`, `/login`, `/history`, `/setup`, `/static/*` and has no privacy page in
+`static/`. The app links to the agreed URL, but a 404 is served until the
+policy page is added to the backend. `app/` was out of scope for this stage.
+
+---
+
 
 **Session Date:** Continuation of initial Milestone 2 work  
 **Initial State:** Code complete but build_runner crashed on Windows Cyrillic paths  

@@ -1,4 +1,8 @@
-/// Post-trip result model from /api/v1/telemetry/session response
+/// The backend's `ExtendedTripCalculationResult` (app/main.py:84), as it is
+/// actually serialised by `POST /api/v1/telemetry/session`.
+///
+/// Every metric is nullable: a key the server did not send renders as
+/// «нет данных», never as a silent zero.
 class TripResult {
   final String sessionId;
   final double? costSavingsRub;
@@ -7,41 +11,59 @@ class TripResult {
   final int? smoothScore;
   final int? harshAccelCount;
   final int? harshBrakeCount;
-  final int roadAnomaliesCount;
-  final double trafficJamSeconds;
-  final bool isPending; // true = offline queued, not yet synced
+  final int? roadAnomaliesCount;
+  final double? trafficJamSeconds;
+  final double? fuelSavedLiters;
+  final double? fuelSavedRub;
+  final double? rangeBonusKm;
+
+  /// The server's own session status: `PROCESSED` (savings calculated and
+  /// credited) or `RECORDED` (trip stored, no monetary result — e.g.
+  /// `insufficient_observations`). `null` when the payload omitted it.
+  final String? status;
+
+  /// `true` = offline queued, not yet synced.
+  final bool isPending;
 
   const TripResult({
     required this.sessionId,
+    this.status,
     this.costSavingsRub,
     this.distanceKm,
     this.durationSeconds,
     this.smoothScore,
     this.harshAccelCount,
     this.harshBrakeCount,
-    required this.roadAnomaliesCount,
-    required this.trafficJamSeconds,
-    required this.isPending,
+    this.roadAnomaliesCount,
+    this.trafficJamSeconds,
+    this.fuelSavedLiters,
+    this.fuelSavedRub,
+    this.rangeBonusKm,
+    this.isPending = false,
   });
 
   factory TripResult.fromJson(Map<String, dynamic> json) {
     return TripResult(
-      sessionId: json['session_id'] ?? '',
-      costSavingsRub: (json['cost_savings_rub'] as num?)?.toDouble(),
-      distanceKm: (json['distance_km'] as num?)?.toDouble(),
-      durationSeconds: (json['duration_seconds'] as num?)?.toDouble(),
-      smoothScore: json['smooth_score'] as int?,
-      harshAccelCount: json['harsh_accel_count'] as int?,
-      harshBrakeCount: json['harsh_brake_count'] as int?,
-      roadAnomaliesCount: (json['road_anomalies_count'] as int?) ?? 0,
-      trafficJamSeconds: (json['traffic_jam_seconds'] as num?)?.toDouble() ?? 0,
-      isPending: false,
+      sessionId: json['session_id'] is String ? json['session_id'] as String : '',
+      status: json['status'] is String ? json['status'] as String : null,
+      costSavingsRub: _double(json['cost_savings_rub']),
+      distanceKm: _double(json['distance_km']),
+      durationSeconds: _double(json['duration_seconds']),
+      smoothScore: _double(json['smooth_score'])?.round(),
+      harshAccelCount: _double(json['harsh_accel_count'])?.round(),
+      harshBrakeCount: _double(json['harsh_brake_count'])?.round(),
+      roadAnomaliesCount: _double(json['road_anomalies_count'])?.round(),
+      trafficJamSeconds: _double(json['traffic_jam_seconds']),
+      fuelSavedLiters: _double(json['fuel_saved_liters']),
+      fuelSavedRub: _double(json['fuel_saved_rub']),
+      rangeBonusKm: _double(json['range_bonus_km']),
     );
   }
 
   TripResult copyWith({bool? isPending}) {
     return TripResult(
       sessionId: sessionId,
+      status: status,
       costSavingsRub: costSavingsRub,
       distanceKm: distanceKm,
       durationSeconds: durationSeconds,
@@ -50,31 +72,44 @@ class TripResult {
       harshBrakeCount: harshBrakeCount,
       roadAnomaliesCount: roadAnomaliesCount,
       trafficJamSeconds: trafficJamSeconds,
+      fuelSavedLiters: fuelSavedLiters,
+      fuelSavedRub: fuelSavedRub,
+      rangeBonusKm: rangeBonusKm,
       isPending: isPending ?? this.isPending,
     );
   }
 
   String get formattedDuration {
-    if (durationSeconds == null) return '0 ч 00 мин';
-    final sec = durationSeconds!;
+    final sec = durationSeconds;
+    if (sec == null) return '—';
     final hours = (sec / 3600).toInt();
     final minutes = ((sec % 3600) / 60).toInt();
     return '$hours ч ${minutes.toString().padLeft(2, '0')} мин';
   }
 
   String get formattedDistance {
-    if (distanceKm == null) return '0 км';
-    final km = distanceKm!;
+    final km = distanceKm;
+    if (km == null) return '—';
     if (km < 1) return '${(km * 1000).toInt()} м';
     final formatted = km.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
     return '$formatted км';
   }
 
   String get formattedSavings {
-    if (costSavingsRub == null) return '—';
-    final val = costSavingsRub!;
+    final val = costSavingsRub;
+    if (val == null) return '—';
     return '${val >= 0 ? '+' : ''}${val.toStringAsFixed(2)} ₽';
   }
 
-  int get idleMinutes => (trafficJamSeconds / 60).toInt();
+  /// `null` when the server sent no traffic-jam figure.
+  int? get idleMinutes {
+    final seconds = trafficJamSeconds;
+    return seconds == null ? null : (seconds / 60).round();
+  }
+}
+
+double? _double(Object? value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value);
+  return null;
 }

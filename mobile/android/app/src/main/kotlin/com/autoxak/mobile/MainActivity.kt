@@ -1,8 +1,11 @@
 package com.autoxak.mobile
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.os.PowerManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -14,7 +17,6 @@ class MainActivity : FlutterActivity() {
     private val SENSOR_EVENT_CHANNEL = "com.autoxak.mobile/sensor_events"
 
     private var eventSink: EventChannel.EventSink? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,7 +28,10 @@ class MainActivity : FlutterActivity() {
                     "startRecording" -> {
                         // Accept RFC4122 UUID sessionId from Dart
                         val sessionId = call.argument<String>("sessionId")
-                            ?: throw IllegalArgumentException("sessionId required")
+                        if (sessionId.isNullOrBlank()) {
+                            result.error("invalid_session", "sessionId required", null)
+                            return@setMethodCallHandler
+                        }
                         startRecording(sessionId)
                         result.success(null)
                     }
@@ -41,8 +46,29 @@ class MainActivity : FlutterActivity() {
                         )
                         result.success(status)
                     }
+                    "getAndroidSdkVersion" -> result.success(Build.VERSION.SDK_INT)
                     "canRequestBatteryOptimizationException" -> {
                         result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+                    }
+                    "isIgnoringBatteryOptimizations" -> {
+                        val manager = getSystemService(POWER_SERVICE) as PowerManager
+                        result.success(Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                            manager.isIgnoringBatteryOptimizations(packageName))
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                try {
+                                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:$packageName")))
+                                } catch (error: ActivityNotFoundException) {
+                                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                            result.success(null)
+                        } catch (error: Exception) {
+                            result.error("battery_settings_unavailable", "Не удалось открыть настройки батареи", null)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -71,9 +97,10 @@ class MainActivity : FlutterActivity() {
         RecordingForegroundService.stopService(this)
     }
 
-    override fun onDestroy() {
-        // IMPORTANT: Never stop recording when activity is destroyed.
-        // The foreground service continues independently.
-        super.onDestroy()
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // Detach the dead engine without stopping the independently owned recording.
+        eventSink = null
+        RecordingForegroundService.setEventSink(null)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

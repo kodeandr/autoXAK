@@ -31,8 +31,9 @@ linter:
     prefer_initializing_formals: false
     # Disabled: legacy if-null guard in map literals is intentional (Dart 3.5+)
     use_null_aware_elements: false
-    # Disabled: native bridge debug logging uses print intentionally
-    avoid_print: false
+    # Enabled: release builds must never emit raw stdout logs (152-ФЗ).
+    # Debug-only diagnostics go through `kDebugMode` + `debugPrint`.
+    avoid_print: true
     # Disabled: file-level doc comment style is intentional
     dangling_library_doc_comments: false
 
