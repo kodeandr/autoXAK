@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -26,8 +27,13 @@ typedef AuthStateReader = AsyncValue<AuthSession?> Function();
 ///
 /// [readAuthState] is pulled on every redirect so the guard sees the live
 /// session; when omitted (tests, previews) the guard is inert.
-GoRouter createAppRouter({AuthStateReader? readAuthState}) {
+GoRouter createAppRouter({
+  AuthStateReader? readAuthState,
+  bool Function()? readReauthRequired,
+  Listenable? refreshListenable,
+}) {
   return GoRouter(
+    refreshListenable: refreshListenable,
     routes: [
       GoRoute(path: '/', builder: (context, state) => const DashboardPage()),
       GoRoute(path: '/auth', builder: (context, state) => const AuthPage()),
@@ -53,6 +59,7 @@ GoRouter createAppRouter({AuthStateReader? readAuthState}) {
     redirect: (context, state) => resolveRouteRedirect(
       location: state.matchedLocation,
       authState: readAuthState?.call(),
+      reauthRequired: readReauthRequired?.call() ?? false,
     ),
   );
 }
@@ -64,15 +71,19 @@ GoRouter createAppRouter({AuthStateReader? readAuthState}) {
 String? resolveRouteRedirect({
   required String location,
   required AsyncValue<AuthSession?>? authState,
+  bool reauthRequired = false,
 }) {
   if (authState == null) return null; // No session source wired up.
   if (authState.isLoading && !authState.hasValue) return null;
 
-  final isAuthenticated = authState.asData?.value != null;
+  final session = authState.asData?.value;
+  final isAuthenticated = session != null;
   final isProtected = _protectedRoutes.contains(location);
   final isAuthRoute = location == '/auth';
 
-  if (!isAuthenticated && isProtected) return '/auth';
-  if (isAuthenticated && isAuthRoute) return '/';
+  if ((!isAuthenticated || reauthRequired) && isProtected) return '/auth';
+  if (isAuthenticated && !session.isGuest && !reauthRequired && isAuthRoute) {
+    return '/';
+  }
   return null;
 }

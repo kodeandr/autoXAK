@@ -54,10 +54,12 @@ class DashboardPage extends ConsumerWidget {
                 onPressed: () => context.push('/history'),
               ),
               IconButton(
-                tooltip: 'Выйти',
+                tooltip: session.isGuest ? 'Войти в аккаунт' : 'Выйти',
                 icon: const Icon(Icons.logout),
                 onPressed: () async {
-                  await ref.read(authProvider.notifier).logout();
+                  if (!session.isGuest) {
+                    await ref.read(authProvider.notifier).logout();
+                  }
                   if (context.mounted) context.go('/auth');
                 },
               ),

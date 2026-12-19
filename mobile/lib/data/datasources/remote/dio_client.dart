@@ -31,6 +31,25 @@ class DioClientFactory {
     return false;
   }
 
+  /// A sync client is tied to one immutable credential and cancellation scope.
+  static Dio createForSync({
+    required String baseUrl,
+    required String token,
+    required CancelToken cancelToken,
+  }) {
+    final dio = create(baseUrl: baseUrl);
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          options.headers['Authorization'] = 'Bearer $token';
+          options.cancelToken = cancelToken;
+          handler.next(options);
+        },
+      ),
+    );
+    return dio;
+  }
+
   static Dio create({
     required String baseUrl,
     AuthTokenLoader? loadAuthToken,
@@ -52,7 +71,9 @@ class DioClientFactory {
         onRequest: (options, handler) async {
           final path = options.uri.path;
           final hasExplicitAuth = options.headers.containsKey('Authorization');
-          if (!hasExplicitAuth && !isPublicPath(path) && loadAuthToken != null) {
+          if (!hasExplicitAuth &&
+              !isPublicPath(path) &&
+              loadAuthToken != null) {
             final token = await loadAuthToken();
             if (token != null && token.isNotEmpty) {
               options.headers['Authorization'] = 'Bearer $token';

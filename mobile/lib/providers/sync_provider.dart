@@ -1,7 +1,11 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/datasources/remote/dio_client.dart';
+import '../env.dart';
 
 import '../data/datasources/local/app_database.dart';
 import '../data/services/offline_sync_engine.dart';
@@ -16,29 +20,49 @@ import 'recovery_provider.dart';
 /// Watching [authProvider] means a login / logout / user switch disposes the
 /// previous engine (cancelling its connectivity listener and retry timer)
 /// before the new owner gets their own. Signed out yields `null`.
-final offlineSyncEngineProvider = FutureProvider<OfflineSyncEngine?>((ref) async {
-  final userId = ref.watch(authProvider).asData?.value?.userId;
-  if (userId == null) return null;
+final offlineSyncEngineProvider = FutureProvider<OfflineSyncEngine?>((
+  ref,
+) async {
+  final identity = ref.watch(
+    authProvider.select((state) {
+      final session = state.asData?.value;
+      return session == null ? null : (session.userId, session.token);
+    }),
+  );
+  final reauth = ref.watch(reauthRequiredProvider);
+  if (identity == null || reauth) return null;
+  final (userId, token) = identity;
+  var disposed = false;
+  OfflineSyncEngine? engine;
+  final cancelToken = CancelToken();
+  ref.onDispose(() {
+    disposed = true;
+    cancelToken.cancel();
+    engine?.dispose();
+  });
   final db = await ref.watch(appDatabaseProvider.future);
-  // Re-read after the await: the session may have changed while opening.
-  if (ref.read(authProvider).asData?.value?.userId != userId) return null;
-  final dio = ref.watch(dioClientProvider);
-  final engine = OfflineSyncEngine(
+  if (disposed) return null;
+  final dio = DioClientFactory.createForSync(
+    baseUrl: AppEnvironment.backendUrl,
+    token: token,
+    cancelToken: cancelToken,
+  );
+  engine = OfflineSyncEngine(
     db: db,
     userId: userId,
+    token: token,
     apiV2: RecordingsApiV2(dio),
     apiV1: RecordingsApiV1(dio),
+    cancelToken: cancelToken,
     connectivity: Connectivity(),
     onAuthRequired: () {
-      // A 401 pauses the queue (status stays PENDING) and fires the shared
-      // auth hook, so local trips survive until the owner signs in again.
-      ref.read(authUnauthorizedHandlerProvider)(401);
-      refreshSyncQueueRef(ref);
+      final current = ref.read(authProvider).asData?.value;
+      if (current?.userId == userId && current?.token == token) {
+        ref.read(authUnauthorizedHandlerProvider)(401);
+      }
     },
   );
-  ref.onDispose(engine.dispose);
   engine.startMonitoring();
-  // Initial drain without blocking the provider.
   unawaited(engine.sync());
   return engine;
 });
@@ -109,7 +133,10 @@ Future<OfflineSyncEngine?> readSyncEngine(dynamic ref) async {
 }
 
 /// Shape of the two queue actions the history screen exposes.
-typedef QueuedTripAction = Future<void> Function(WidgetRef ref, String sessionId);
+typedef QueuedTripAction = Future<void> Function(
+  WidgetRef ref,
+  String sessionId,
+);
 
 /// Injectable handles so widget tests can assert the exact session each button
 /// targets without opening a database or starting the sync engine.
@@ -176,4 +203,3 @@ Future<bool> attemptSyncForTrip(WidgetRef ref, String sessionId) async {
   }
   return synced;
 }
-

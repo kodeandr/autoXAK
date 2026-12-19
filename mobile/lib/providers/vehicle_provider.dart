@@ -393,6 +393,7 @@ class VehicleNotifier extends AsyncNotifier<RecordingVehicleRow?> {
     try {
       final repo = await ref.read(vehicleRepositoryProvider.future);
       final saved = await save(repo);
+      await ref.read(authProvider.notifier).updateActiveCarId(saved.vehicleId);
       state = AsyncValue.data(saved);
       // Both cockpit cards read the new name/consumption immediately.
       ref.invalidate(vehicleDisplayProvider(userId));

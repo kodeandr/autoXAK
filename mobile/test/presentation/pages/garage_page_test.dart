@@ -13,6 +13,14 @@ import 'package:mobile/providers/vehicle_provider.dart';
 
 class _FakeAuthNotifier extends AuthNotifier {
   @override
+  Future<void> updateActiveCarId(String carId) async {
+    final session = state.asData?.value;
+    if (session != null) {
+      state = AsyncValue.data(session.copyWith(carId: carId));
+    }
+  }
+
+  @override
   Future<AuthSession?> build() async {
     return AuthSession(
       userId: 'test_user',

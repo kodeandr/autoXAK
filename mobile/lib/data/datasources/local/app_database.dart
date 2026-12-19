@@ -307,8 +307,8 @@ class RecordingVehicleRow {
         displacementL: (m['displacement_l'] as num?)?.toDouble(),
         turbo: m['turbo'] as int?,
         displayName: m['display_name'] as String?,
-        fuelConsumptionL100Km:
-            (m['fuel_consumption_l_100km'] as num?)?.toDouble(),
+        fuelConsumptionL100Km: (m['fuel_consumption_l_100km'] as num?)
+            ?.toDouble(),
         createdAt: m['created_at'] as int,
         updatedAt: m['updated_at'] as int,
       );
@@ -346,7 +346,9 @@ class RecordingVehicleRow {
       'fuel_type': fuel,
       if (massKg != null && massKg! >= 200 && massKg! <= 10000)
         'mass_kg': massKg,
-      if (displacementL != null && displacementL! >= 0.3 && displacementL! <= 12)
+      if (displacementL != null &&
+          displacementL! >= 0.3 &&
+          displacementL! <= 12)
         'displacement_l': displacementL,
       if (turbo != null) 'turbo': turbo == 1,
     };
@@ -741,6 +743,59 @@ class AppDatabase {
     return rows.isEmpty ? null : PendingTripRow.fromMap(rows.first);
   }
 
+  /// Move guest-owned rows after the server has confirmed the merge. Chunk
+  /// ownership follows their parent session, so their rows need no rewrite.
+  Future<void> migrateGuestData(String guestId, String targetUserId) async {
+    if (guestId == targetUserId) return;
+    await (await db).transaction((txn) async {
+      for (final table in ['pending_trips', 'active_trip']) {
+        await txn.update(
+          table,
+          {'user_id': targetUserId},
+          where: 'user_id = ?',
+          whereArgs: [guestId],
+        );
+      }
+      final targetVehicle = await txn.query(
+        'recording_vehicles',
+        columns: ['user_id'],
+        where: 'user_id = ?',
+        whereArgs: [targetUserId],
+      );
+      if (targetVehicle.isEmpty) {
+        await txn.update(
+          'recording_vehicles',
+          {'user_id': targetUserId},
+          where: 'user_id = ?',
+          whereArgs: [guestId],
+        );
+      }
+    });
+  }
+
+  /// Re-arm only an eligible trip and its failed chunks in one transaction.
+  Future<bool> resetTripForRetry(
+    String sessionId, {
+    required String userId,
+  }) async {
+    return (await db).transaction((txn) async {
+      final updated = await txn.update(
+        'pending_trips',
+        {'status': 'PENDING', 'last_error': null},
+        where: "session_id = ? AND user_id = ? AND status IN ('PENDING', 'FAILED_PERMANENT')",
+        whereArgs: [sessionId, userId],
+      );
+      if (updated == 0) return false;
+      await txn.update(
+        'pending_chunks',
+        {'status': 'PENDING'},
+        where: '$_pendingChunksWhere AND status = ?',
+        whereArgs: [sessionId, userId, 'FAILED_PERMANENT'],
+      );
+      return true;
+    });
+  }
+
   Future<void> updatePendingTripStatus(
     String sessionId,
     String status, {
@@ -943,9 +998,8 @@ class AppDatabase {
         endedAtMs: endedAtMs ?? lastTs ?? active.createdAt + 1000,
         createdAt: DateTime.now().millisecondsSinceEpoch,
         // The backend accepts only user | interrupted | duration_limit.
-        endReason: const {'user', 'interrupted', 'duration_limit'}.contains(
-          endReason,
-        )
+        endReason:
+            const {'user', 'interrupted', 'duration_limit'}.contains(endReason)
             ? endReason
             : 'user',
         status: 'PENDING',

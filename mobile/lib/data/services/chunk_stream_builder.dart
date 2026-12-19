@@ -236,10 +236,7 @@ class ChunkStreamBuilder {
   static Map<String, dynamic> minimalVehicleProfile({
     required String carId,
     required String owner,
-  }) => {
-    'vehicle_id': safeVehicleId(carId, owner),
-    'fuel_type': 'unknown',
-  };
+  }) => {'vehicle_id': safeVehicleId(carId, owner), 'fuel_type': 'unknown'};
 
   /// The snapshot persisted on `active_trip` → `pending_trips` at trip start.
   static Map<String, dynamic> vehicleSnapshotFor(
@@ -270,7 +267,11 @@ class ChunkStreamBuilder {
 
   /// A trip end that never precedes its last stored sample and never exceeds
   /// the backend's 24-hour ceiling.
-  static int effectiveEndAtMs(int startedAtMs, int endedAtMs, int? lastSampleTs) {
+  static int effectiveEndAtMs(
+    int startedAtMs,
+    int endedAtMs,
+    int? lastSampleTs,
+  ) {
     final ceiling = startedAtMs + maxSessionMs;
     var end = endedAtMs;
     if (lastSampleTs != null && lastSampleTs > end) end = lastSampleTs;
@@ -347,6 +348,48 @@ class ChunkStreamBuilder {
     }
   }
 
+  /// Validate every persisted chunk before either upload path is selected.
+  static Future<void> verifyChunks(AppDatabase db, PendingTripRow trip) async {
+    var cursor = -1;
+    while (true) {
+      final batch = await db.iteratePendingChunks(
+        trip.sessionId,
+        userId: trip.userId,
+        startAfter: cursor,
+      );
+      if (batch.isEmpty) break;
+      for (final chunk in batch) {
+        cursor = chunk.sequence;
+        if (chunk.payloadHash.isEmpty ||
+            hashChunk(chunk.gpsSamples, chunk.motionSamples) !=
+                chunk.payloadHash) {
+          throw const FormatException('Chunk integrity check failed');
+        }
+        decodeGps(chunk.gpsSamples);
+        decodeMotion(chunk.motionSamples);
+      }
+      if (batch.length < 50) break;
+    }
+  }
+
+  /// Count valid fused samples and detect gaps across chunk boundaries.
+  static Future<({int count, bool hasGap})> inspectFusedSamples(
+    AppDatabase db,
+    PendingTripRow trip,
+  ) async {
+    var count = 0;
+    var hasGap = false;
+    int? previous;
+    await for (final sample in fusedSamples(db, trip)) {
+      if (previous != null && sample.timestampMs - previous > 2000) {
+        hasGap = true;
+      }
+      previous = sample.timestampMs;
+      count++;
+    }
+    return (count: count, hasGap: hasGap);
+  }
+
   /// Count of valid fused samples, computed without retaining them.
   static Future<int> countFusedSamples(
     AppDatabase db,
@@ -381,16 +424,18 @@ class ChunkStreamBuilder {
     // Prefer GPS (needed for distance) and fill the remainder with motion.
     if (gps.length > maxPointsPerWireChunk) {
       final stride = (gps.length / maxPointsPerWireChunk).ceil();
-      gps = [
-        for (var i = 0; i < gps.length; i += stride) gps[i],
-      ].take(maxPointsPerWireChunk).toList();
+      gps = [for (var i = 0; i < gps.length; i += stride) gps[i]]
+          .take(maxPointsPerWireChunk)
+          .toList();
     }
     final remaining = maxPointsPerWireChunk - gps.length;
     if (motion.length > remaining) {
-      final stride = remaining == 0 ? motion.length : (motion.length / remaining).ceil();
-      motion = [
-        for (var i = 0; i < motion.length; i += stride) motion[i],
-      ].take(remaining).toList();
+      final stride = remaining == 0
+          ? motion.length
+          : (motion.length / remaining).ceil();
+      motion = [for (var i = 0; i < motion.length; i += stride) motion[i]]
+          .take(remaining)
+          .toList();
     }
     return {
       'gps': gps.map((p) => p.toJson()).toList(),

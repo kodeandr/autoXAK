@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,11 +10,42 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:mobile/data/datasources/local/app_database.dart';
 import 'package:mobile/data/datasources/remote/recordings_api.dart';
+import 'package:mobile/data/datasources/remote/dio_client.dart';
 import 'package:mobile/data/services/chunk_stream_builder.dart';
 import 'package:mobile/data/services/crash_recovery_manager.dart';
 import 'package:mobile/data/services/offline_sync_engine.dart';
 import 'package:mobile/data/services/telemetry_buffer.dart';
 import 'package:mobile/domain/models/sensor_reading.dart';
+
+class _GateAdapter implements HttpClientAdapter {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    if (!entered.isCompleted) entered.complete();
+    await release.future;
+    return ResponseBody.fromString(
+      jsonEncode({
+        'session_id': (options.data as Map)['session_id'],
+        'status': 'RECORDED',
+      }),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/json'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 class MockRecordingsApiV2 extends Mock implements RecordingsApiV2 {}
 
@@ -130,9 +163,8 @@ Future<PendingTripRow> _queueTrip(
 }
 
 void _stubHappyPath(MockRecordingsApiV2 apiV2, MockRecordingsApiV1 apiV1) {
-  when(
-    () => apiV2.putVehicle(any()),
-  ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+  when(() => apiV2.putVehicle(any()))
+      .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
   when(
     () => apiV2.createTrip(
       tripId: any(named: 'tripId'),
@@ -164,7 +196,13 @@ void _stubHappyPath(MockRecordingsApiV2 apiV2, MockRecordingsApiV1 apiV1) {
       telemetryStream: any(named: 'telemetryStream'),
       rawRecording: any(named: 'rawRecording'),
     ),
-  ).thenAnswer((_) async => {'session_id': 's', 'distance_km': 5.2});
+  ).thenAnswer(
+    (invocation) async => {
+      'session_id': invocation.namedArguments[#sessionId],
+      'status': 'PROCESSED',
+      'distance_km': 5.2,
+    },
+  );
 }
 
 void main() {
@@ -272,6 +310,7 @@ void main() {
       engine = OfflineSyncEngine(
         db: db,
         userId: _user,
+        token: 'test-token',
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),
@@ -292,31 +331,40 @@ void main() {
         await engine.sync();
 
         // A valid VehicleProfile derived from the trip car id — never `{}`.
-        final vehicle = verify(
-          () => apiV2.putVehicle(captureAny()),
-        ).captured.single as Map<String, dynamic>;
+        verifyNever(() => apiV2.putVehicle(any()));
+        final vehicle = ChunkStreamBuilder.minimalVehicleProfile(
+          carId: _car,
+          owner: _user,
+        );
         expect(vehicle['vehicle_id'], _car);
         expect(vehicle['fuel_type'], 'unknown');
-        expect(vehicle.keys, everyElement(isIn(const [
-          'vehicle_id',
-          'make',
-          'model',
-          'year',
-          'transmission',
-          'fuel_type',
-          'mass_kg',
-          'displacement_l',
-          'turbo',
-        ])));
-
-        final createVehicle = verify(
-          () => apiV2.createTrip(
-            tripId: any(named: 'tripId'),
-            startedAtMs: any(named: 'startedAtMs'),
-            vehicle: captureAny(named: 'vehicle'),
-            device: any(named: 'device'),
+        expect(
+          vehicle.keys,
+          everyElement(
+            isIn(const [
+              'vehicle_id',
+              'make',
+              'model',
+              'year',
+              'transmission',
+              'fuel_type',
+              'mass_kg',
+              'displacement_l',
+              'turbo',
+            ]),
           ),
-        ).captured.single as Map<String, dynamic>;
+        );
+
+        final createVehicle =
+            verify(
+                  () => apiV2.createTrip(
+                    tripId: any(named: 'tripId'),
+                    startedAtMs: any(named: 'startedAtMs'),
+                    vehicle: captureAny(named: 'vehicle'),
+                    device: any(named: 'device'),
+                  ),
+                ).captured.single
+                as Map<String, dynamic>;
         expect(createVehicle, vehicle);
 
         // Chunks are real TripChunk bodies with 1..1000 points each.
@@ -353,18 +401,16 @@ void main() {
         ).called(1);
 
         // v1 gets a strictly increasing, schema-valid stream and NO raw data.
-        final telemetry =
-            verify(
-                  () => apiV1.submitSession(
-                    sessionId: 'trip-001',
-                    userId: _user,
-                    carId: _car,
-                    telemetryStream: captureAny(named: 'telemetryStream'),
-                    rawRecording: captureAny(named: 'rawRecording'),
-                  ),
-                ).captured;
-        final stream = (telemetry[0] as List)
-            .cast<Map<String, dynamic>>();
+        final telemetry = verify(
+          () => apiV1.submitSession(
+            sessionId: 'trip-001',
+            userId: _user,
+            carId: _car,
+            telemetryStream: captureAny(named: 'telemetryStream'),
+            rawRecording: captureAny(named: 'rawRecording'),
+          ),
+        ).captured;
+        final stream = (telemetry[0] as List).cast<Map<String, dynamic>>();
         final raw = telemetry[1] as Map<String, dynamic>?;
         expect(raw, isNull);
         expect(stream.length, greaterThanOrEqualTo(50));
@@ -389,8 +435,7 @@ void main() {
       },
     );
 
-    test('<50 fused samples: skips v2/trips and sends a valid raw_recording',
-        () async {
+    test('<50 fused samples: skips v2/trips and sends a valid raw_recording', () async {
       _stubHappyPath(apiV2, apiV1);
       await _queueTrip(db, chunkCount: 1, motionPerChunk: 10, gpsPerChunk: 2);
 
@@ -420,18 +465,17 @@ void main() {
           endReason: any(named: 'endReason'),
         ),
       );
-      verify(() => apiV2.putVehicle(any())).called(1);
+      verifyNever(() => apiV2.putVehicle(any()));
 
-      final captured =
-          verify(
-                () => apiV1.submitSession(
-                  sessionId: 'trip-001',
-                  userId: _user,
-                  carId: _car,
-                  telemetryStream: captureAny(named: 'telemetryStream'),
-                  rawRecording: captureAny(named: 'rawRecording'),
-                ),
-              ).captured;
+      final captured = verify(
+        () => apiV1.submitSession(
+          sessionId: 'trip-001',
+          userId: _user,
+          carId: _car,
+          telemetryStream: captureAny(named: 'telemetryStream'),
+          rawRecording: captureAny(named: 'rawRecording'),
+        ),
+      ).captured;
       final raw = captured[1] as Map<String, dynamic>;
       expect(raw['started_at_ms'], isA<int>());
       expect(raw['ended_at_ms'], greaterThanOrEqualTo(raw['started_at_ms']));
@@ -463,50 +507,60 @@ void main() {
       ).called(1);
     });
 
-    test('vehicle snapshot reaches the wire without local-only columns',
-        () async {
-      _stubHappyPath(apiV2, apiV1);
-      await db.upsertVehicleProfile(
-        RecordingVehicleRow(
-          userId: _user,
-          vehicleId: 'haval_jolion',
-          make: 'Haval',
-          model: 'Jolion',
-          year: 2023,
-          fuelType: 'gasoline',
-          massKg: 1550,
-          displacementL: 1.5,
-          turbo: 1,
-          displayName: 'Джолик',
-          fuelConsumptionL100Km: 8.7,
-          createdAt: _epoch,
-          updatedAt: _epoch,
-        ),
-      );
-      final saved = await db.getVehicleProfile(_user);
-      await _queueTrip(
-        db,
-        vehicleSnapshot: jsonEncode(
-          ChunkStreamBuilder.vehicleSnapshotFor(
-            saved,
-            carId: _car,
-            owner: _user,
+    test(
+      'vehicle snapshot reaches the wire without local-only columns',
+      () async {
+        _stubHappyPath(apiV2, apiV1);
+        await db.upsertVehicleProfile(
+          RecordingVehicleRow(
+            userId: _user,
+            vehicleId: 'haval_jolion',
+            make: 'Haval',
+            model: 'Jolion',
+            year: 2023,
+            fuelType: 'gasoline',
+            massKg: 1550,
+            displacementL: 1.5,
+            turbo: 1,
+            displayName: 'Джолик',
+            fuelConsumptionL100Km: 8.7,
+            createdAt: _epoch,
+            updatedAt: _epoch,
           ),
-        ),
-        motionPerChunk: 40,
-      );
+        );
+        final saved = await db.getVehicleProfile(_user);
+        await _queueTrip(
+          db,
+          vehicleSnapshot: jsonEncode(
+            ChunkStreamBuilder.vehicleSnapshotFor(
+              saved,
+              carId: _car,
+              owner: _user,
+            ),
+          ),
+          motionPerChunk: 40,
+        );
 
-      await engine.sync();
+        await engine.sync();
 
-      final vehicle = verify(
-        () => apiV2.putVehicle(captureAny()),
-      ).captured.single as Map<String, dynamic>;
-      expect(vehicle['vehicle_id'], 'haval_jolion');
-      expect(vehicle['turbo'], true);
-      expect(vehicle.containsKey('display_name'), isFalse);
-      expect(vehicle.containsKey('fuel_consumption_l_100km'), isFalse);
-      expect(vehicle.containsKey('engine_volume_l'), isFalse);
-    });
+        verifyNever(() => apiV2.putVehicle(any()));
+        final vehicle =
+            verify(
+                  () => apiV2.createTrip(
+                    tripId: any(named: 'tripId'),
+                    startedAtMs: any(named: 'startedAtMs'),
+                    vehicle: captureAny(named: 'vehicle'),
+                    device: any(named: 'device'),
+                  ),
+                ).captured.single
+                as Map<String, dynamic>;
+        expect(vehicle['vehicle_id'], 'haval_jolion');
+        expect(vehicle['turbo'], true);
+        expect(vehicle.containsKey('display_name'), isFalse);
+        expect(vehicle.containsKey('fuel_consumption_l_100km'), isFalse);
+        expect(vehicle.containsKey('engine_volume_l'), isFalse);
+      },
+    );
   });
 
   group('OfflineSyncEngine — HTTP state machine', () {
@@ -524,6 +578,7 @@ void main() {
       engine = OfflineSyncEngine(
         db: db,
         userId: _user,
+        token: 'test-token',
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),
@@ -536,36 +591,57 @@ void main() {
       await db.close();
     });
 
-    test('401 pauses the queue, keeps PENDING, and resumes after auth',
-        () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenThrow(_dioError(401, data: {'detail': 'Session expired'}));
-      await _queueTrip(db);
+    test(
+      '401 pauses the queue, keeps PENDING, and resumes after auth',
+      () async {
+        when(
+          () => apiV2.createTrip(
+            tripId: any(named: 'tripId'),
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        ).thenThrow(_dioError(401, data: {'detail': 'Session expired'}));
+        await _queueTrip(db);
 
-      await engine.sync();
+        await engine.sync();
 
-      expect(engine.isPausedForAuth, isTrue);
-      expect(authRequiredCount, 1);
-      final paused = await db.getPendingTrip('trip-001', userId: _user);
-      expect(paused?.status, 'PENDING');
-      expect(paused?.lastError, contains('Сессия истекла'));
+        expect(engine.isPausedForAuth, isTrue);
+        expect(authRequiredCount, 1);
+        final paused = await db.getPendingTrip('trip-001', userId: _user);
+        expect(paused?.status, 'PENDING');
+        expect(paused?.lastError, contains('Сессия истекла'));
 
-      // A further sync is a no-op while paused.
-      await engine.sync();
-      verify(() => apiV2.putVehicle(any())).called(1);
+        // A further sync is a no-op while paused.
+        await engine.sync();
+        verify(
+          () => apiV2.createTrip(
+            tripId: any(named: 'tripId'),
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        ).called(1);
 
-      // After re-login the queue resumes and completes normally.
-      _stubHappyPath(apiV2, apiV1);
-      await engine.resumeAfterAuth();
+        // After re-login the queue resumes and completes normally.
+        _stubHappyPath(apiV2, apiV1);
+        await engine.resumeAfterAuth();
 
-      expect(engine.isPausedForAuth, isFalse);
-      final resumed = await db.getPendingTrip('trip-001', userId: _user);
-      expect(resumed?.status, 'SYNCED');
-    });
+        expect(engine.isPausedForAuth, isFalse);
+        final resumed = await db.getPendingTrip('trip-001', userId: _user);
+        expect(resumed?.status, 'SYNCED');
+      },
+    );
 
     test('429 honours Retry-After and never fails permanently', () async {
-      when(() => apiV2.putVehicle(any())).thenThrow(
+      when(
+        () => apiV2.createTrip(
+          tripId: any(named: 'tripId'),
+          startedAtMs: any(named: 'startedAtMs'),
+          vehicle: any(named: 'vehicle'),
+          device: any(named: 'device'),
+        ),
+      ).thenThrow(
         _dioError(429, data: {'detail': 'Too many requests'}, retryAfter: '42'),
       );
       await _queueTrip(db);
@@ -579,9 +655,8 @@ void main() {
     });
 
     test('429 on a chunk upload backs off without FAILED_PERMANENT', () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+      when(() => apiV2.putVehicle(any()))
+          .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
       when(
         () => apiV2.createTrip(
           tripId: any(named: 'tripId'),
@@ -611,9 +686,8 @@ void main() {
     });
 
     test('409 on createTrip is a permanent conflict, not a success', () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+      when(() => apiV2.putVehicle(any()))
+          .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
       when(
         () => apiV2.createTrip(
           tripId: any(named: 'tripId'),
@@ -622,9 +696,12 @@ void main() {
           device: any(named: 'device'),
         ),
       ).thenThrow(
-        _dioError(409, data: {
-          'detail': 'Trip identifier already exists with a different request',
-        }),
+        _dioError(
+          409,
+          data: {
+            'detail': 'Trip identifier already exists with a different request',
+          },
+        ),
       );
       await _queueTrip(db, motionPerChunk: 40);
 
@@ -651,115 +728,127 @@ void main() {
       );
     });
 
-    test('409 missing-chunks on complete reconciles once then completes',
-        () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
-      when(
-        () => apiV2.createTrip(
-          tripId: any(named: 'tripId'),
-          startedAtMs: any(named: 'startedAtMs'),
-          vehicle: any(named: 'vehicle'),
-          device: any(named: 'device'),
-        ),
-      ).thenAnswer((_) async => {'trip_id': 'trip'});
-      when(
-        () => apiV2.uploadChunk(
-          tripId: any(named: 'tripId'),
-          sequence: any(named: 'sequence'),
-          payload: any(named: 'payload'),
-        ),
-      ).thenAnswer((_) async => {'status': 'stored', 'duplicate': false});
-      var completeCalls = 0;
-      when(
-        () => apiV2.completeTrip(
-          tripId: any(named: 'tripId'),
-          endedAtMs: any(named: 'endedAtMs'),
-          chunkCount: any(named: 'chunkCount'),
-          endReason: any(named: 'endReason'),
-        ),
-      ).thenAnswer((_) async {
-        completeCalls++;
-        if (completeCalls == 1) {
-          throw _dioError(409, data: {
-            'detail':
-                'Upload every chunk from 0 through chunk_count - 1 before completion',
-          });
-        }
-        return {'trip_id': 'trip', 'status': 'completed'};
-      });
-      when(
-        () => apiV1.submitSession(
-          sessionId: any(named: 'sessionId'),
-          userId: any(named: 'userId'),
-          carId: any(named: 'carId'),
-          telemetryStream: any(named: 'telemetryStream'),
-          rawRecording: any(named: 'rawRecording'),
-        ),
-      ).thenAnswer((_) async => {'session_id': 's'});
-      await _queueTrip(db, motionPerChunk: 40);
+    test(
+      '409 missing-chunks on complete reconciles once then completes',
+      () async {
+        when(() => apiV2.putVehicle(any()))
+            .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+        when(
+          () => apiV2.createTrip(
+            tripId: any(named: 'tripId'),
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        ).thenAnswer((_) async => {'trip_id': 'trip'});
+        when(
+          () => apiV2.uploadChunk(
+            tripId: any(named: 'tripId'),
+            sequence: any(named: 'sequence'),
+            payload: any(named: 'payload'),
+          ),
+        ).thenAnswer((_) async => {'status': 'stored', 'duplicate': false});
+        var completeCalls = 0;
+        when(
+          () => apiV2.completeTrip(
+            tripId: any(named: 'tripId'),
+            endedAtMs: any(named: 'endedAtMs'),
+            chunkCount: any(named: 'chunkCount'),
+            endReason: any(named: 'endReason'),
+          ),
+        ).thenAnswer((_) async {
+          completeCalls++;
+          if (completeCalls == 1) {
+            throw _dioError(
+              409,
+              data: {
+                'detail': 'Upload every chunk from 0 through chunk_count - 1 before completion',
+              },
+            );
+          }
+          return {'trip_id': 'trip', 'status': 'completed'};
+        });
+        when(
+          () => apiV1.submitSession(
+            sessionId: any(named: 'sessionId'),
+            userId: any(named: 'userId'),
+            carId: any(named: 'carId'),
+            telemetryStream: any(named: 'telemetryStream'),
+            rawRecording: any(named: 'rawRecording'),
+          ),
+        ).thenAnswer(
+          (invocation) async => {
+            'session_id': invocation.namedArguments[#sessionId],
+            'status': 'PROCESSED',
+          },
+        );
+        await _queueTrip(db, motionPerChunk: 40);
 
-      await engine.sync();
+        await engine.sync();
 
-      // Chunks were uploaded twice (initial + reconciliation) and completion
-      // retried exactly once.
-      verify(
-        () => apiV2.uploadChunk(
-          tripId: any(named: 'tripId'),
-          sequence: 0,
-          payload: any(named: 'payload'),
-        ),
-      ).called(2);
-      verify(
-        () => apiV2.completeTrip(
-          tripId: any(named: 'tripId'),
-          endedAtMs: any(named: 'endedAtMs'),
-          chunkCount: any(named: 'chunkCount'),
-          endReason: any(named: 'endReason'),
-        ),
-      ).called(2);
-      final trip = await db.getPendingTrip('trip-001', userId: _user);
-      expect(trip?.status, 'SYNCED');
-    });
+        // Chunks were uploaded twice (initial + reconciliation) and completion
+        // retried exactly once.
+        verify(
+          () => apiV2.uploadChunk(
+            tripId: any(named: 'tripId'),
+            sequence: 0,
+            payload: any(named: 'payload'),
+          ),
+        ).called(2);
+        verify(
+          () => apiV2.completeTrip(
+            tripId: any(named: 'tripId'),
+            endedAtMs: any(named: 'endedAtMs'),
+            chunkCount: any(named: 'chunkCount'),
+            endReason: any(named: 'endReason'),
+          ),
+        ).called(2);
+        final trip = await db.getPendingTrip('trip-001', userId: _user);
+        expect(trip?.status, 'SYNCED');
+      },
+    );
 
-    test('422 on a chunk fails permanently with a Russian diagnostic',
-        () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
-      when(
-        () => apiV2.createTrip(
-          tripId: any(named: 'tripId'),
-          startedAtMs: any(named: 'startedAtMs'),
-          vehicle: any(named: 'vehicle'),
-          device: any(named: 'device'),
-        ),
-      ).thenAnswer((_) async => {'trip_id': 'trip'});
-      when(
-        () => apiV2.uploadChunk(
-          tripId: any(named: 'tripId'),
-          sequence: any(named: 'sequence'),
-          payload: any(named: 'payload'),
-        ),
-      ).thenThrow(
-        _dioError(422, data: {
-          'detail': 'Point timestamp is outside the maximum recording interval',
-        }),
-      );
-      await _queueTrip(db, motionPerChunk: 40);
+    test(
+      '422 on a chunk fails permanently with a Russian diagnostic',
+      () async {
+        when(() => apiV2.putVehicle(any()))
+            .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+        when(
+          () => apiV2.createTrip(
+            tripId: any(named: 'tripId'),
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        ).thenAnswer((_) async => {'trip_id': 'trip'});
+        when(
+          () => apiV2.uploadChunk(
+            tripId: any(named: 'tripId'),
+            sequence: any(named: 'sequence'),
+            payload: any(named: 'payload'),
+          ),
+        ).thenThrow(
+          _dioError(
+            422,
+            data: {
+              'detail':
+                  'Point timestamp is outside the maximum recording interval',
+            },
+          ),
+        );
+        await _queueTrip(db, motionPerChunk: 40);
 
-      await engine.sync();
+        await engine.sync();
 
-      final trip = await db.getPendingTrip('trip-001', userId: _user);
-      expect(trip?.status, 'FAILED_PERMANENT');
-      expect(trip?.lastError, contains('отклонены'));
-    });
+        final trip = await db.getPendingTrip('trip-001', userId: _user);
+        expect(trip?.status, 'FAILED_PERMANENT');
+        expect(trip?.lastError, contains('отклонены'));
+      },
+    );
 
     test('corrupted local SHA-256 fails before any upload', () async {
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+      when(() => apiV2.putVehicle(any()))
+          .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
       when(
         () => apiV2.createTrip(
           tripId: any(named: 'tripId'),
@@ -787,14 +876,13 @@ void main() {
         'trip-001',
         userId: _user,
       );
-      expect(chunks.first.status, 'FAILED_PERMANENT');
+      expect(chunks.first.status, 'PENDING');
     });
 
     test('retryTrip(id) re-arms and syncs only the targeted trip', () async {
       // Target trip fails permanently on a 422 from an early chunk.
-      when(
-        () => apiV2.putVehicle(any()),
-      ).thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
+      when(() => apiV2.putVehicle(any()))
+          .thenAnswer((_) async => {'vehicle': <String, dynamic>{}});
       when(
         () => apiV2.createTrip(
           tripId: any(named: 'tripId'),
@@ -843,7 +931,12 @@ void main() {
           telemetryStream: any(named: 'telemetryStream'),
           rawRecording: any(named: 'rawRecording'),
         ),
-      ).thenAnswer((_) async => {'session_id': 's'});
+      ).thenAnswer(
+        (invocation) async => {
+          'session_id': invocation.namedArguments[#sessionId],
+          'status': 'PROCESSED',
+        },
+      );
 
       clearInteractions(apiV2);
       await engine.retryTrip('trip-a');
@@ -975,6 +1068,441 @@ void main() {
     });
   });
 
+  group('Stage E1 queue regressions', () {
+    late AppDatabase db;
+    late MockRecordingsApiV2 v2;
+    late MockRecordingsApiV1 v1;
+    late OfflineSyncEngine engine;
+
+    setUp(() async {
+      db = await _createTestDb();
+      v2 = MockRecordingsApiV2();
+      v1 = MockRecordingsApiV1();
+      _stubHappyPath(v2, v1);
+      engine = OfflineSyncEngine(
+        db: db,
+        userId: _user,
+        token: 'test-token',
+        apiV2: v2,
+        apiV1: v1,
+      );
+    });
+    tearDown(() async {
+      engine.dispose();
+      await db.close();
+    });
+
+    test(
+      'owner switch cancels A and never sends B token on A requests',
+      () async {
+        await _queueTrip(
+          db,
+          sessionId: 'trip-a',
+          userId: 'A',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        await _queueTrip(
+          db,
+          sessionId: 'trip-b',
+          userId: 'B',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        final gateA = _GateAdapter();
+        final gateB = _GateAdapter()..release.complete();
+        final cancelA = CancelToken();
+        final cancelB = CancelToken();
+        final dioA = DioClientFactory.createForSync(
+          baseUrl: 'https://example.test',
+          token: 'token-A',
+          cancelToken: cancelA,
+        )..httpClientAdapter = gateA;
+        final dioB = DioClientFactory.createForSync(
+          baseUrl: 'https://example.test',
+          token: 'token-B',
+          cancelToken: cancelB,
+        )..httpClientAdapter = gateB;
+        final engineA = OfflineSyncEngine(
+          db: db,
+          userId: 'A',
+          token: 'token-A',
+          apiV2: RecordingsApiV2(dioA),
+          apiV1: RecordingsApiV1(dioA),
+          cancelToken: cancelA,
+        );
+        final engineB = OfflineSyncEngine(
+          db: db,
+          userId: 'B',
+          token: 'token-B',
+          apiV2: RecordingsApiV2(dioB),
+          apiV1: RecordingsApiV1(dioB),
+          cancelToken: cancelB,
+        );
+        final pendingA = engineA.sync();
+        await gateA.entered.future;
+        engineA.dispose();
+        await engineB.sync();
+        gateA.release.complete();
+        await pendingA;
+        expect(gateA.requests, hasLength(1));
+        expect(
+          gateA.requests.single.headers['Authorization'],
+          'Bearer token-A',
+        );
+        expect((gateA.requests.single.data as Map)['user_id'], 'A');
+        expect(
+          gateB.requests.single.headers['Authorization'],
+          'Bearer token-B',
+        );
+        expect((gateB.requests.single.data as Map)['user_id'], 'B');
+        expect(
+          (await db.getPendingTrip('trip-a', userId: 'A'))?.status,
+          'PENDING',
+        );
+        expect(
+          (await db.getPendingTrip('trip-b', userId: 'B'))?.status,
+          'SYNCED',
+        );
+        engineB.dispose();
+      },
+    );
+
+    test(
+      'guest migration moves parents and keeps chunks and vehicle',
+      () async {
+        await _queueTrip(
+          db,
+          sessionId: 'guest-pending',
+          userId: 'guest',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        await db.insertActiveTrip(_active('guest-active', userId: 'guest'));
+        await db.insertChunk(
+          const ActiveTripChunkRow(
+            sessionId: 'guest-active',
+            sequence: 0,
+            telemetryStream: '[]',
+            gpsSamples: '[]',
+            motionSamples: '[]',
+            minTimestampMs: 1,
+            maxTimestampMs: 1,
+            pointCount: 0,
+            createdAt: 1,
+          ),
+          userId: 'guest',
+        );
+        await db.upsertVehicleProfile(
+          const RecordingVehicleRow(
+            userId: 'guest',
+            vehicleId: 'car-guest',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+        );
+        await db.migrateGuestData('guest', 'account');
+        expect(
+          await db.getPendingTrip('guest-pending', userId: 'guest'),
+          isNull,
+        );
+        expect(
+          await db.getPendingTrip('guest-pending', userId: 'account'),
+          isNotNull,
+        );
+        expect(
+          (await db.getPendingChunksForTrip(
+            'guest-pending',
+            userId: 'account',
+          )).length,
+          1,
+        );
+        expect(
+          await db.getActiveTrip('guest-active', userId: 'account'),
+          isNotNull,
+        );
+        expect(
+          (await db.getChunksForTrip('guest-active', userId: 'account')).length,
+          1,
+        );
+        expect((await db.getVehicleProfile('account'))?.vehicleId, 'car-guest');
+      },
+    );
+
+    test(
+      'guest vehicle cannot overwrite an existing account vehicle',
+      () async {
+        await db.upsertVehicleProfile(
+          const RecordingVehicleRow(
+            userId: 'guest',
+            vehicleId: 'car-guest',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+        );
+        await db.upsertVehicleProfile(
+          const RecordingVehicleRow(
+            userId: 'account',
+            vehicleId: 'car-current',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+        );
+        await db.migrateGuestData('guest', 'account');
+        expect(
+          (await db.getVehicleProfile('account'))?.vehicleId,
+          'car-current',
+        );
+      },
+    );
+
+    test(
+      'gap over two seconds selects raw v1 without v2 or garage update',
+      () async {
+        final trip = await _queueTrip(db, chunkCount: 2, motionPerChunk: 40);
+        final chunks = await db.getPendingChunksForTrip(
+          trip.sessionId,
+          userId: _user,
+        );
+        final second = chunks.last;
+        final motion = _motionJson(trip.startedAtMs + 6000, 40);
+        await (await db.db).update(
+          'pending_chunks',
+          {
+            'motion_samples': motion,
+            'payload_hash': ChunkStreamBuilder.hashChunk(
+              second.gpsSamples,
+              motion,
+            ),
+          },
+          where: 'session_id = ? AND sequence = ?',
+          whereArgs: [trip.sessionId, second.sequence],
+        );
+        await engine.sync();
+        verifyNever(() => v2.putVehicle(any()));
+        verifyNever(
+          () => v2.createTrip(
+            tripId: any(named: 'tripId'),
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        );
+        final raw = verify(
+          () => v1.submitSession(
+            sessionId: trip.sessionId,
+            userId: _user,
+            carId: _car,
+            telemetryStream: any(named: 'telemetryStream'),
+            rawRecording: captureAny(named: 'rawRecording'),
+          ),
+        ).captured.single;
+        expect(raw, isA<Map<String, dynamic>>());
+        expect(
+          (await db.getPendingTrip(trip.sessionId, userId: _user))?.status,
+          'SYNCED',
+        );
+      },
+    );
+
+    test('retry refuses to reopen a synced trip', () async {
+      final trip = await _queueTrip(db, motionPerChunk: 1, chunkCount: 1);
+      await engine.sync();
+      clearInteractions(v1);
+      await engine.retryTrip(trip.sessionId);
+      expect(
+        (await db.getPendingTrip(trip.sessionId, userId: _user))?.status,
+        'SYNCED',
+      );
+      verifyNever(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      );
+    });
+
+    test(
+      'rescan picks up a second trip finalized while first is uploading',
+      () async {
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        when(
+          () => v1.submitSession(
+            sessionId: any(named: 'sessionId'),
+            userId: any(named: 'userId'),
+            carId: any(named: 'carId'),
+            telemetryStream: any(named: 'telemetryStream'),
+            rawRecording: any(named: 'rawRecording'),
+          ),
+        ).thenAnswer((invocation) async {
+          final id = invocation.namedArguments[#sessionId] as String;
+          if (id == 'first') {
+            entered.complete();
+            await release.future;
+          }
+          return {'session_id': id, 'status': 'RECORDED'};
+        });
+        await _queueTrip(
+          db,
+          sessionId: 'first',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        final first = engine.sync();
+        await entered.future;
+        await _queueTrip(
+          db,
+          sessionId: 'second',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        final rescan = engine.sync();
+        release.complete();
+        await Future.wait([first, rescan]);
+        expect(
+          (await db.getPendingTrip('second', userId: _user))?.status,
+          'SYNCED',
+        );
+      },
+    );
+
+    test(
+      'corrupt short trip remains intact and does not block next trip',
+      () async {
+        await _queueTrip(
+          db,
+          sessionId: 'bad',
+          chunkCount: 1,
+          motionPerChunk: 1,
+          corruptHash: true,
+        );
+        await _queueTrip(
+          db,
+          sessionId: 'good',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        await engine.sync();
+        expect(
+          (await db.getPendingTrip('bad', userId: _user))?.status,
+          'FAILED_PERMANENT',
+        );
+        expect(
+          (await db.getPendingChunksForTrip(
+            'bad',
+            userId: _user,
+          )).single.status,
+          'PENDING',
+        );
+        expect(
+          (await db.getPendingTrip('good', userId: _user))?.status,
+          'SYNCED',
+        );
+      },
+    );
+
+    test('malformed JSON is isolated from next trip', () async {
+      await _queueTrip(
+        db,
+        sessionId: 'bad-json',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await (await db.db).update(
+        'pending_chunks',
+        {'gps_samples': '{'},
+        where: 'session_id = ?',
+        whereArgs: ['bad-json'],
+      );
+      await _queueTrip(
+        db,
+        sessionId: 'good-json',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await engine.sync();
+      expect(
+        (await db.getPendingTrip('bad-json', userId: _user))?.status,
+        'FAILED_PERMANENT',
+      );
+      expect(
+        (await db.getPendingChunksForTrip('bad-json', userId: _user)).length,
+        1,
+      );
+      expect(
+        (await db.getPendingTrip('good-json', userId: _user))?.status,
+        'SYNCED',
+      );
+    });
+
+    test('mismatched v1 receipt keeps chunks', () async {
+      when(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenAnswer((_) async => {'session_id': 'other', 'status': 'PROCESSED'});
+      await _queueTrip(
+        db,
+        sessionId: 'receipt',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await engine.sync();
+      expect(
+        (await db.getPendingTrip('receipt', userId: _user))?.status,
+        'PENDING',
+      );
+      expect(
+        (await db.getPendingChunksForTrip('receipt', userId: _user)).length,
+        1,
+      );
+    });
+
+    test('429 prevents manual retry and next trip until deadline', () async {
+      var calls = 0;
+      when(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenAnswer((_) async {
+        calls++;
+        throw _dioError(429, retryAfter: '42');
+      });
+      await _queueTrip(
+        db,
+        sessionId: 'limited',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await _queueTrip(
+        db,
+        sessionId: 'waiting',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await engine.sync();
+      await engine.retryTrip('limited');
+      await engine.sync();
+      expect(calls, 1);
+      expect(
+        (await db.getPendingTrip('waiting', userId: _user))?.status,
+        'PENDING',
+      );
+    });
+  });
+
   group('Pydantic export', () {
     test('dumps exact wire payloads for the real Python models', () async {
       sqfliteFfiInit();
@@ -986,6 +1514,7 @@ void main() {
       final engine = OfflineSyncEngine(
         db: db,
         userId: _user,
+        token: 'test-token',
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),
@@ -1033,9 +1562,7 @@ void main() {
 
       await engine.sync();
 
-      final putVehicle = verify(
-        () => apiV2.putVehicle(captureAny()),
-      ).captured.last as Map<String, dynamic>;
+      verifyNever(() => apiV2.putVehicle(any()));
       final createCalls = verify(
         () => apiV2.createTrip(
           tripId: captureAny(named: 'tripId'),
@@ -1079,12 +1606,15 @@ void main() {
           'raw_recording': sessionCalls[i + 2],
         });
       }
-      final longSession = sessions.firstWhere((s) => s['raw_recording'] == null);
-      final shortSession =
-          sessions.firstWhere((s) => s['raw_recording'] != null);
+      final longSession = sessions.firstWhere(
+        (s) => s['raw_recording'] == null,
+      );
+      final shortSession = sessions.firstWhere(
+        (s) => s['raw_recording'] != null,
+      );
 
       final export = {
-        'vehicle': putVehicle,
+        'vehicle': createCalls[2],
         // Captured per call: tripId, startedAtMs, vehicle.
         'trip_create': {
           'trip_id': createCalls[0],
@@ -1094,10 +1624,7 @@ void main() {
         'trips_create_count': createCalls.length ~/ 3,
         'chunks': [
           for (var i = 0; i < uploadCalls.length; i += 3)
-            {
-              'sequence': uploadCalls[i + 1],
-              'body': uploadCalls[i + 2],
-            },
+            {'sequence': uploadCalls[i + 1], 'body': uploadCalls[i + 2]},
         ],
         // Captured per call: tripId, endedAtMs, chunkCount, endReason.
         'trip_complete': {
@@ -1295,10 +1822,14 @@ void main() {
 
     test('normalizes end_reason to a backend literal', () {
       expect(ChunkStreamBuilder.normalizeEndReason('manual'), 'user');
-      expect(ChunkStreamBuilder.normalizeEndReason('interrupted'),
-          'interrupted');
-      expect(ChunkStreamBuilder.normalizeEndReason('duration_limit'),
-          'duration_limit');
+      expect(
+        ChunkStreamBuilder.normalizeEndReason('interrupted'),
+        'interrupted',
+      );
+      expect(
+        ChunkStreamBuilder.normalizeEndReason('duration_limit'),
+        'duration_limit',
+      );
     });
 
     test('wire chunk never exceeds 1000 points', () {

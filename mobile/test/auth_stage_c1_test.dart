@@ -36,8 +36,11 @@ class _RecordingAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-ResponseBody _jsonBody(int status, Map<String, dynamic> body,
-    {Map<String, String> headers = const {}}) {
+ResponseBody _jsonBody(
+  int status,
+  Map<String, dynamic> body, {
+  Map<String, String> headers = const {},
+}) {
   return ResponseBody.fromString(
     jsonEncode(body),
     status,
@@ -72,10 +75,7 @@ void main() {
       when(() => storage.saveIsGuest(any())).thenAnswer((_) async {});
       when(() => storage.saveName(any())).thenAnswer((_) async {});
       when(() => storage.saveCarId(any())).thenAnswer((_) async {});
-      repository = AuthRepository(
-        api: AuthApi(dio),
-        storage: storage,
-      );
+      repository = AuthRepository(api: AuthApi(dio), storage: storage);
     });
 
     test('login carries the guest proof', () async {
@@ -203,25 +203,27 @@ void main() {
       isGuest: true,
     );
 
-    test('unauthenticated users are sent to /auth from every guarded route',
-        () {
-      for (final route in const [
-        '/',
-        '/active_trip',
-        '/garage',
-        '/history',
-        '/trip_summary',
-      ]) {
-        expect(
-          resolveRouteRedirect(
-            location: route,
-            authState: const AsyncValue<AuthSession?>.data(null),
-          ),
-          '/auth',
-          reason: 'route $route must be guarded',
-        );
-      }
-    });
+    test(
+      'unauthenticated users are sent to /auth from every guarded route',
+      () {
+        for (final route in const [
+          '/',
+          '/active_trip',
+          '/garage',
+          '/history',
+          '/trip_summary',
+        ]) {
+          expect(
+            resolveRouteRedirect(
+              location: route,
+              authState: const AsyncValue<AuthSession?>.data(null),
+            ),
+            '/auth',
+            reason: 'route $route must be guarded',
+          );
+        }
+      },
+    );
 
     test('authenticated users pass through guarded routes', () {
       for (final active in const [session, guest]) {
@@ -247,6 +249,35 @@ void main() {
       );
     });
 
+    test('guest may open auth without logging out', () {
+      expect(
+        resolveRouteRedirect(
+          location: '/auth',
+          authState: const AsyncValue<AuthSession?>.data(guest),
+        ),
+        isNull,
+      );
+    });
+
+    test('reauth redirects an account without discarding its session', () {
+      expect(
+        resolveRouteRedirect(
+          location: '/',
+          authState: const AsyncValue<AuthSession?>.data(session),
+          reauthRequired: true,
+        ),
+        '/auth',
+      );
+      expect(
+        resolveRouteRedirect(
+          location: '/auth',
+          authState: const AsyncValue<AuthSession?>.data(session),
+          reauthRequired: true,
+        ),
+        isNull,
+      );
+    });
+
     test('an unauthenticated user may stay on /auth', () {
       expect(
         resolveRouteRedirect(
@@ -269,36 +300,36 @@ void main() {
   });
 
   group('offline startup restore', () {
-    test('restores the saved owner profile without hardcoded defaults',
-        () async {
-      final storage = MockSecureStorage();
-      when(() => storage.getToken()).thenAnswer((_) async => 'jwt');
-      when(() => storage.getUserId()).thenAnswer((_) async => 'account_alice');
-      when(() => storage.getIsGuest()).thenAnswer((_) async => false);
-      when(() => storage.getName()).thenAnswer((_) async => 'alice');
-      when(() => storage.getCarId()).thenAnswer((_) async => 'jolion_2021');
+    test(
+      'restores the saved owner profile without hardcoded defaults',
+      () async {
+        final storage = MockSecureStorage();
+        when(() => storage.getToken()).thenAnswer((_) async => 'jwt');
+        when(() => storage.getUserId())
+            .thenAnswer((_) async => 'account_alice');
+        when(() => storage.getIsGuest()).thenAnswer((_) async => false);
+        when(() => storage.getName()).thenAnswer((_) async => 'alice');
+        when(() => storage.getCarId()).thenAnswer((_) async => 'jolion_2021');
 
-      // Offline: every request fails before reaching the server.
-      final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
-      dio.httpClientAdapter = _RecordingAdapter(
-        (options) async => throw DioException.connectionError(
-          requestOptions: options,
-          reason: 'offline',
-        ),
-      );
+        // Offline: every request fails before reaching the server.
+        final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
+        dio.httpClientAdapter = _RecordingAdapter(
+          (options) async => throw DioException.connectionError(
+            requestOptions: options,
+            reason: 'offline',
+          ),
+        );
 
-      final repository = AuthRepository(
-        api: AuthApi(dio),
-        storage: storage,
-      );
+        final repository = AuthRepository(api: AuthApi(dio), storage: storage);
 
-      final restored = await repository.getCurrentSession();
+        final restored = await repository.getCurrentSession();
 
-      expect(restored, isNotNull);
-      expect(restored!.name, 'alice');
-      expect(restored.carId, 'jolion_2021');
-      expect(restored.userId, 'account_alice');
-    });
+        expect(restored, isNotNull);
+        expect(restored!.name, 'alice');
+        expect(restored.carId, 'jolion_2021');
+        expect(restored.userId, 'account_alice');
+      },
+    );
 
     test('an expired token still keeps the stored session', () async {
       final storage = MockSecureStorage();
@@ -313,9 +344,10 @@ void main() {
         (options) async => _jsonBody(401, {'detail': 'expired'}),
       );
 
-      final restored =
-          await AuthRepository(api: AuthApi(dio), storage: storage)
-              .getCurrentSession();
+      final restored = await AuthRepository(
+        api: AuthApi(dio),
+        storage: storage,
+      ).getCurrentSession();
 
       expect(restored?.userId, 'account_alice');
     });
@@ -345,9 +377,10 @@ void main() {
         }),
       );
 
-      final restored =
-          await AuthRepository(api: AuthApi(dio), storage: storage)
-              .getCurrentSession();
+      final restored = await AuthRepository(
+        api: AuthApi(dio),
+        storage: storage,
+      ).getCurrentSession();
 
       expect(restored?.token, 'fresh_jwt');
       expect(restored?.name, 'alice');
@@ -376,11 +409,17 @@ void main() {
 
     test('reads the token dynamically on every protected request', () async {
       await dio.get('/api/v1/users/me/progress');
-      expect(adapter.requests.last.headers['Authorization'], 'Bearer stored_jwt');
+      expect(
+        adapter.requests.last.headers['Authorization'],
+        'Bearer stored_jwt',
+      );
 
       storedToken = 'rotated_jwt';
       await dio.get('/api/v1/users/me/progress');
-      expect(adapter.requests.last.headers['Authorization'], 'Bearer rotated_jwt');
+      expect(
+        adapter.requests.last.headers['Authorization'],
+        'Bearer rotated_jwt',
+      );
     });
 
     test('never sends a stale token to public auth endpoints', () async {
@@ -404,7 +443,10 @@ void main() {
         data: {},
         options: Options(headers: {'Authorization': 'Bearer guest_jwt'}),
       );
-      expect(adapter.requests.last.headers['Authorization'], 'Bearer guest_jwt');
+      expect(
+        adapter.requests.last.headers['Authorization'],
+        'Bearer guest_jwt',
+      );
     });
 
     test('401 on a protected route fires the hook, /login does not', () async {
@@ -413,7 +455,10 @@ void main() {
       );
       dio.httpClientAdapter = adapter;
 
-      await expectLater(dio.get('/api/v1/users/me/progress'), throwsA(anything));
+      await expectLater(
+        dio.get('/api/v1/users/me/progress'),
+        throwsA(anything),
+      );
       expect(unauthorizedCalls, [401]);
 
       unauthorizedCalls.clear();

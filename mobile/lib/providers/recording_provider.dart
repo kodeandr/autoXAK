@@ -184,7 +184,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
       trip = persisted;
     } else {
       // Freeze a schema-valid VehicleProfile at start time. It travels
-      // active_trip → pending_trips → PUT /v2/vehicle & POST /v2/trips, so the
+      // active_trip → pending_trips → POST /v2/trips, so the
       // wire never receives `{}` or local-only UI columns.
       final vehicle = await database.getVehicleProfile(userId);
       final snapshot = ChunkStreamBuilder.vehicleSnapshotFor(
@@ -195,7 +195,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
       trip = ActiveTripRow(
         sessionId: const Uuid().v4(),
         userId: userId,
-        carId: carId,
+        carId: snapshot['vehicle_id'] as String,
         startedAtMs: now,
         startedAtWallMs: now,
         accumulatedActiveMs: 0,

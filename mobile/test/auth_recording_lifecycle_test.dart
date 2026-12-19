@@ -69,6 +69,100 @@ void main() {
     databaseFactory = databaseFactoryFfi;
   });
 
+  test(
+    'guest login migrates offline trips only after confirmed merge',
+    () async {
+      final db = await AppDatabase.open(customDbPath: ':memory:');
+      final repository = _AuthRepository();
+      const guest = AuthSession(
+        userId: 'guest',
+        token: 'guest-token',
+        name: 'Guest',
+        carId: 'car',
+        isGuest: true,
+      );
+      const account = AuthSession(
+        userId: 'account',
+        token: 'account-token',
+        name: 'Account',
+        carId: 'car',
+        isGuest: false,
+      );
+      when(repository.getCurrentSession).thenAnswer((_) async => guest);
+      when(
+        () => repository.login(
+          login: 'login',
+          password: 'password',
+          guestSession: guest,
+        ),
+      ).thenAnswer((_) async => account);
+      await db.insertPendingTrip(
+        PendingTripRow(
+          sessionId: 'guest-trip',
+          userId: 'guest',
+          carId: 'car',
+          startedAtMs: 1,
+          endedAtMs: 2,
+          createdAt: 2,
+          endReason: 'user',
+          status: 'PENDING',
+          uploadAttempts: 0,
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWith((ref) async => db),
+          authRepositoryProvider.overrideWithValue(repository),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await db.close();
+      });
+      await container.read(authProvider.future);
+      await container
+          .read(authProvider.notifier)
+          .login(login: 'login', password: 'password');
+      expect(container.read(authProvider).asData?.value, account);
+      expect(await db.getPendingTrip('guest-trip', userId: 'guest'), isNull);
+      expect(
+        await db.getPendingTrip('guest-trip', userId: 'account'),
+        isNotNull,
+      );
+    },
+  );
+
+  test('failed guest login preserves the previous session', () async {
+    final repository = _AuthRepository();
+    const guest = AuthSession(
+      userId: 'guest',
+      token: 'guest-token',
+      name: 'Guest',
+      carId: 'car',
+      isGuest: true,
+    );
+    when(repository.getCurrentSession).thenAnswer((_) async => guest);
+    when(
+      () => repository.login(
+        login: 'login',
+        password: 'wrong',
+        guestSession: guest,
+      ),
+    ).thenThrow(StateError('wrong password'));
+    final container = ProviderContainer(
+      overrides: [authRepositoryProvider.overrideWithValue(repository)],
+    );
+    addTearDown(container.dispose);
+    await container.read(authProvider.future);
+    await expectLater(
+      container
+          .read(authProvider.notifier)
+          .login(login: 'login', password: 'wrong'),
+      throwsStateError,
+    );
+    expect(container.read(authProvider).asData?.value, guest);
+  });
+
   for (final action in ['logout', 'login']) {
     test(
       '$action waits for native final persistence before changing auth owner',

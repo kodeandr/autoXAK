@@ -1,7 +1,9 @@
 import 'recording_provider.dart';
+import 'database_provider.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 
 import '../data/datasources/local/secure_storage.dart';
 import '../data/datasources/remote/auth_api.dart';
@@ -20,10 +22,16 @@ typedef AuthUnauthorizedCallback = void Function(int? statusCode);
 
 /// Hook for the `401` case — the offline sync engine listens here so local
 /// trips are kept (status `PENDING`) until the owner signs in again.
+final reauthRequiredProvider = StateProvider<bool>((ref) => false);
+
 final authUnauthorizedHandlerProvider = Provider<AuthUnauthorizedCallback>((
   ref,
 ) {
-  return (statusCode) {};
+  return (statusCode) {
+    if (statusCode == 401) {
+      ref.read(reauthRequiredProvider.notifier).state = true;
+    }
+  };
 });
 
 /// Dio client provider — the Bearer token is read from [SecureStorage] on every
@@ -83,6 +91,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
     required String login,
     required String password,
   }) async {
+    final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
@@ -92,15 +101,23 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
         password: password,
         guestSession: guestSession,
       );
+      if (guestSession != null && guestSession.userId != session.userId) {
+        final db = await ref.read(appDatabaseProvider.future);
+        await db.migrateGuestData(guestSession.userId, session.userId);
+      }
+      ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      state = previous == null
+          ? AsyncValue.error(e, st)
+          : AsyncValue.data(previous);
       rethrow;
     }
   }
 
   /// Login with credentials, merging the guest session if one is active.
   Future<void> login({required String login, required String password}) async {
+    final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
@@ -110,10 +127,26 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
         password: password,
         guestSession: guestSession,
       );
+      if (guestSession != null && guestSession.userId != session.userId) {
+        final db = await ref.read(appDatabaseProvider.future);
+        await db.migrateGuestData(guestSession.userId, session.userId);
+      }
+      ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      state = previous == null
+          ? AsyncValue.error(e, st)
+          : AsyncValue.data(previous);
       rethrow;
+    }
+  }
+
+  Future<void> updateActiveCarId(String carId) async {
+    final session = state.asData?.value;
+    if (session == null) return;
+    await ref.read(secureStorageProvider).saveCarId(carId);
+    if (state.asData?.value?.userId == session.userId) {
+      state = AsyncValue.data(session.copyWith(carId: carId));
     }
   }
 
@@ -130,6 +163,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   Future<void> logout() async {
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     await _authRepository.logout();
+    ref.read(reauthRequiredProvider.notifier).state = false;
     state = const AsyncValue.data(null);
   }
 }
