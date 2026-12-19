@@ -1,3 +1,58 @@
+## Stage E3 — Final Red Team Closure (P0/P1)
+
+**Branch:** `feat/mobile-app`, based on `316b098`
+**Scope:** only files under `mobile/`; no edits to `app/` or `static/`.
+
+### Session integrity and migration durability
+
+- Replaced split credential/profile writes with one atomically rewritten
+  `autoxak_session_bundle_v1` JSON record, retaining a one-time legacy read and
+  delete migration. Parseable JWT `sub` claims must match the restored owner;
+  mismatches are not restored and cannot start or run the offline sync engine.
+- Guest-to-account adoption now persists a `pending_migration` journal alongside
+  the target session before SQLite migration. Startup resumes and clears the
+  journal before publishing a restored session. If local migration fails, the
+  journal remains and the target is not published for sync.
+- Reusing an active guest does not issue another guest request. Successful guest
+  auth resets re-auth state; late 401 responses only affect the matching active
+  bearer token.
+- A re-auth redirect is deferred on `/active_trip` while recording is active.
+
+### Sync integrity and lifecycle
+
+- HTTP 429 is the only global backoff; transient non-429 delays are per trip and
+  retries schedule the earliest applicable deadline. Manual retry clears only
+  that trip's delay.
+- Raw v1 caps now reject overflow rather than truncating. Discontinuous trips
+  beyond those caps use the v2 chunk flow and are recorded honestly as `RECORDED`
+  with null savings. v2 projections reject oversized/invalid chunks rather than
+  dropping points. A raw-v1 409 is reconciled against the authenticated v2 trip;
+  every local chunk is replayed so server payload hashes must match before local
+  data can be marked synced/deleted. Rejected/mismatched cases retain chunks.
+- Queue actions use a provider container after awaiting, and the summary page
+  checks `mounted` before widget references/state updates after awaits.
+
+### Regression coverage and verification
+
+- Added coverage for atomic storage/JWT ownership, migration WAL success/failure,
+  active guest retention, stale 401, recording redirect, owner-bound sync,
+  per-trip 500 backoff, raw 409 v2 recovery, oversized raw preservation, and
+  disposed-summary retry.
+- Server contract verified read-only against `app/services/capture_storage.py`
+  and `app/api/recordings.py`: v2 `/complete` checks the exact sequence range,
+  max duration is 24 hours, and does not invoke the v1 DSP path; `GET
+  /api/v2/trips/{trip_id}` is owner-scoped and returns `trip_id`,
+  `started_at_ms`, `status`, `chunk_count`, `vehicle` and `device`. The schema
+  ceiling is `MAX_CHUNKS = 120000`. For a completed conflict, the client replays
+  chunk bodies and server per-sequence payload hashes validate content; matching
+  only ID/start time is deliberately insufficient to delete local data.
+- `flutter analyze --fatal-infos` → **No issues found!**
+- `flutter test` → **all tests passed (258)**.
+- `flutter build apk --dart-define=FLAVOR=prod --debug` → **built** at
+  `build/app/outputs/flutter-apk/app-debug.apk`.
+
+---
+
 # Mobile Continuation Log
 
 > This file started as the Milestone 2 resolution log. The Stage A–E history

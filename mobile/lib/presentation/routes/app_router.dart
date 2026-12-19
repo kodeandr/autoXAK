@@ -30,6 +30,7 @@ typedef AuthStateReader = AsyncValue<AuthSession?> Function();
 GoRouter createAppRouter({
   AuthStateReader? readAuthState,
   bool Function()? readReauthRequired,
+  bool Function()? readIsRecording,
   Listenable? refreshListenable,
 }) {
   return GoRouter(
@@ -60,6 +61,7 @@ GoRouter createAppRouter({
       location: state.matchedLocation,
       authState: readAuthState?.call(),
       reauthRequired: readReauthRequired?.call() ?? false,
+      isRecording: readIsRecording?.call() ?? false,
     ),
   );
 }
@@ -72,7 +74,9 @@ String? resolveRouteRedirect({
   required String location,
   required AsyncValue<AuthSession?>? authState,
   bool reauthRequired = false,
+  bool isRecording = false,
 }) {
+  if (isRecording && location == '/active_trip') return null;
   if (authState == null) return null; // No session source wired up.
   if (authState.isLoading && !authState.hasValue) return null;
 

@@ -1,12 +1,22 @@
+import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Secure storage for JWT token and the owner profile needed for offline startup.
+/// Secure storage for the complete session and any pending local migration.
 class SecureStorage {
+  static const String _keyBundle = 'autoxak_session_bundle_v1';
   static const String _keyToken = 'autoxak_jwt_token';
   static const String _keyUserId = 'autoxak_user_id';
   static const String _keyIsGuest = 'autoxak_is_guest';
   static const String _keyName = 'autoxak_user_name';
   static const String _keyCarId = 'autoxak_car_id';
+  static const List<String> _legacyKeys = [
+    _keyToken,
+    _keyUserId,
+    _keyIsGuest,
+    _keyName,
+    _keyCarId,
+  ];
 
   final FlutterSecureStorage _storage;
 
@@ -19,51 +29,79 @@ class SecureStorage {
             ),
           );
 
-  Future<void> saveToken(String token) async {
-    await _storage.write(key: _keyToken, value: token);
+  Future<Map<String, dynamic>?> readBundle() async {
+    final value = await _storage.read(key: _keyBundle);
+    if (value != null) {
+      try {
+        final decoded = jsonDecode(value);
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } on FormatException {
+        return null;
+      }
+      return null;
+    }
+
+    final token = await _storage.read(key: _keyToken);
+    final userId = await _storage.read(key: _keyUserId);
+    if (token == null || userId == null) return null;
+    final guest =
+        (await _storage.read(key: _keyIsGuest))?.toLowerCase() == 'true';
+    final session = <String, dynamic>{
+      'token': token,
+      'user_id': userId,
+      'is_guest': guest,
+      'name': await _storage.read(key: _keyName) ?? (guest ? 'Гость' : userId),
+      'car_id': await _storage.read(key: _keyCarId) ?? 'haval_jolion_15t_4wd',
+    };
+    if (!jwtSubjectMatches(token, userId)) {
+      return null;
+    }
+    await writeBundle(session: session);
+    await _deleteLegacyKeys();
+    return {'session': session, 'pending_migration': null};
+  }
+
+  Future<void> writeBundle({
+    required Map<String, dynamic> session,
+    Map<String, dynamic>? pendingMigration,
+  }) async {
+    await _storage.write(
+      key: _keyBundle,
+      value: jsonEncode({
+        'session': session,
+        'pending_migration': pendingMigration,
+      }),
+    );
   }
 
   Future<String?> getToken() async {
-    return _storage.read(key: _keyToken);
+    final session = (await readBundle())?['session'];
+    return session is Map ? session['token'] as String? : null;
   }
 
-  Future<void> saveUserId(String userId) async {
-    await _storage.write(key: _keyUserId, value: userId);
+  Future<void> clear() => _storage.deleteAll();
+
+  Future<void> _deleteLegacyKeys() async {
+    for (final key in _legacyKeys) {
+      await _storage.delete(key: key);
+    }
   }
 
-  Future<String?> getUserId() async {
-    return _storage.read(key: _keyUserId);
-  }
-
-  Future<void> saveIsGuest(bool isGuest) async {
-    await _storage.write(key: _keyIsGuest, value: isGuest.toString());
-  }
-
-  Future<bool> getIsGuest() async {
-    final value = await _storage.read(key: _keyIsGuest);
-    return value?.toLowerCase() == 'true';
-  }
-
-  /// Owner display name from the last successful `/auth/me` (offline restore).
-  Future<void> saveName(String name) async {
-    await _storage.write(key: _keyName, value: name);
-  }
-
-  Future<String?> getName() async {
-    return _storage.read(key: _keyName);
-  }
-
-  /// Vehicle id from the last successful `/auth/me` (offline restore).
-  Future<void> saveCarId(String carId) async {
-    await _storage.write(key: _keyCarId, value: carId);
-  }
-
-  Future<String?> getCarId() async {
-    return _storage.read(key: _keyCarId);
-  }
-
-  /// Clear all stored credentials
-  Future<void> clear() async {
-    await _storage.deleteAll();
+  /// Opaque tokens remain supported; parseable JWTs must identify this owner.
+  static bool jwtSubjectMatches(String token, String userId) {
+    final parts = token.split('.');
+    if (parts.length != 3) return true;
+    try {
+      final payload = utf8.decode(
+        base64Url.decode(base64Url.normalize(parts[1])),
+      );
+      final decoded = jsonDecode(payload);
+      if (decoded is Map && decoded['sub'] is String) {
+        return decoded['sub'] == userId;
+      }
+    } on FormatException {
+      return true;
+    }
+    return true;
   }
 }

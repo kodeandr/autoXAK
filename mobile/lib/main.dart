@@ -10,6 +10,7 @@ import 'presentation/widgets/theme.dart';
 import 'presentation/routes/app_router.dart';
 import 'providers/auth_provider.dart';
 import 'providers/sync_provider.dart';
+import 'providers/recording_provider.dart';
 import 'domain/models/auth_session.dart';
 
 void main() {
@@ -36,6 +37,7 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
   final _refresh = _RouterRefresh();
   late final ProviderSubscription<AsyncValue<AuthSession?>> _authSubscription;
   late final ProviderSubscription<bool> _reauthSubscription;
+  late final ProviderSubscription<bool> _recordingSubscription;
   late final ProviderSubscription<AsyncValue<OfflineSyncEngine?>>
   _engineSubscription;
   StreamSubscription<String?>? _syncChanges;
@@ -54,6 +56,10 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
       reauthRequiredProvider,
       (_, _) => _refresh.refresh(),
     );
+    _recordingSubscription = _container.listen(
+      recordingSessionProvider.select((state) => state.isRecording),
+      (_, _) => _refresh.refresh(),
+    );
     // App-wide: a background drain (connectivity regained, retry timer) must
     // refresh the screens even when the user never opened a trip page.
     _engineSubscription = _container.listen(
@@ -64,6 +70,8 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
     _router = createAppRouter(
       readAuthState: () => _container.read(authProvider),
       readReauthRequired: () => _container.read(reauthRequiredProvider),
+      readIsRecording: () =>
+          _container.read(recordingSessionProvider).isRecording,
       refreshListenable: _refresh,
     );
   }
@@ -82,6 +90,7 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
     _router.dispose();
     _authSubscription.close();
     _reauthSubscription.close();
+    _recordingSubscription.close();
     _engineSubscription.close();
     _syncChanges?.cancel();
     _refresh.dispose();

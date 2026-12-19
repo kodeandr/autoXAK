@@ -6,7 +6,10 @@ import 'package:dio/dio.dart';
 typedef AuthTokenLoader = Future<String?> Function();
 
 /// Invoked when a protected endpoint answers `401`.
-typedef UnauthorizedHandler = FutureOr<void> Function(int? statusCode);
+typedef UnauthorizedHandler = FutureOr<void> Function(
+  int? statusCode,
+  String? failedToken,
+);
 
 /// Create a Dio HTTP client with a session-aware auth interceptor.
 ///
@@ -79,6 +82,10 @@ class DioClientFactory {
               options.headers['Authorization'] = 'Bearer $token';
             }
           }
+          final authorization = options.headers['Authorization'];
+          if (authorization is String && authorization.startsWith('Bearer ')) {
+            options.extra['_authToken'] = authorization.substring(7);
+          }
           return handler.next(options);
         },
         onError: (error, handler) async {
@@ -87,7 +94,10 @@ class DioClientFactory {
           if (status == 401 &&
               onUnauthorized != null &&
               !isPublicPath(error.requestOptions.uri.path)) {
-            await onUnauthorized(status);
+            await onUnauthorized(
+              status,
+              error.requestOptions.extra['_authToken'] as String?,
+            );
           }
           return handler.next(error);
         },

@@ -365,8 +365,13 @@ class ChunkStreamBuilder {
                 chunk.payloadHash) {
           throw const FormatException('Chunk integrity check failed');
         }
-        decodeGps(chunk.gpsSamples);
-        decodeMotion(chunk.motionSamples);
+        // Reject any local data that the wire projection would omit instead
+        // of deleting the original chunks after an incomplete upload.
+        wireChunkPayload(
+          chunk,
+          startedAtMs: effectiveStartAtMs(trip),
+          endedAtMs: effectiveStartAtMs(trip) + maxSessionMs,
+        );
       }
       if (batch.length < 50) break;
     }
@@ -411,31 +416,24 @@ class ChunkStreamBuilder {
     required int startedAtMs,
     required int endedAtMs,
   }) {
-    var gps = sanitizeGps(
-      decodeGps(chunk.gpsSamples),
+    final originalGps = decodeGps(chunk.gpsSamples);
+    final originalMotion = decodeMotion(chunk.motionSamples);
+    final gps = sanitizeGps(
+      originalGps,
       startedAtMs: startedAtMs,
       endedAtMs: endedAtMs,
     );
-    var motion = sanitizeMotion(
-      decodeMotion(chunk.motionSamples),
+    final motion = sanitizeMotion(
+      originalMotion,
       startedAtMs: startedAtMs,
       endedAtMs: endedAtMs,
     );
-    // Prefer GPS (needed for distance) and fill the remainder with motion.
-    if (gps.length > maxPointsPerWireChunk) {
-      final stride = (gps.length / maxPointsPerWireChunk).ceil();
-      gps = [for (var i = 0; i < gps.length; i += stride) gps[i]]
-          .take(maxPointsPerWireChunk)
-          .toList();
+    if (gps.length != originalGps.length ||
+        motion.length != originalMotion.length) {
+      throw const FormatException('A sample cannot be represented in v2');
     }
-    final remaining = maxPointsPerWireChunk - gps.length;
-    if (motion.length > remaining) {
-      final stride = remaining == 0
-          ? motion.length
-          : (motion.length / remaining).ceil();
-      motion = [for (var i = 0; i < motion.length; i += stride) motion[i]]
-          .take(remaining)
-          .toList();
+    if (gps.length + motion.length > maxPointsPerWireChunk) {
+      throw const FormatException('Persisted chunk exceeds v2 point limit');
     }
     return {
       'gps': gps.map((p) => p.toJson()).toList(),
@@ -482,6 +480,57 @@ class ChunkStreamBuilder {
     return stream;
   }
 
+  /// Detect raw-v1 sample-limit overflow without materializing the raw streams.
+  static Future<bool> rawLimitsExceeded(
+    AppDatabase db,
+    PendingTripRow trip, {
+    int batchSize = 50,
+  }) async {
+    final start = effectiveStartAtMs(trip);
+    final ceiling = start + maxSessionMs;
+    var gpsCount = 0;
+    var motionCount = 0;
+    var cursor = -1;
+    var lastGpsTs = -1;
+    var lastMotionTs = -1;
+    while (true) {
+      final batch = await db.iteratePendingChunks(
+        trip.sessionId,
+        userId: trip.userId,
+        startAfter: cursor,
+        batchSize: batchSize,
+      );
+      if (batch.isEmpty) break;
+      for (final chunk in batch) {
+        cursor = chunk.sequence;
+        for (final point in sanitizeGps(
+          decodeGps(chunk.gpsSamples),
+          startedAtMs: start,
+          endedAtMs: ceiling,
+        )) {
+          if (point.timestampMs <= lastGpsTs) {
+            throw const FormatException('Raw GPS timestamps overlap');
+          }
+          lastGpsTs = point.timestampMs;
+          if (++gpsCount > maxRawGpsSamples) return true;
+        }
+        for (final point in sanitizeMotion(
+          decodeMotion(chunk.motionSamples),
+          startedAtMs: start,
+          endedAtMs: ceiling,
+        )) {
+          if (point.timestampMs <= lastMotionTs) {
+            throw const FormatException('Raw motion timestamps overlap');
+          }
+          lastMotionTs = point.timestampMs;
+          if (++motionCount > maxRawMotionSamples) return true;
+        }
+      }
+      if (batch.length < batchSize) break;
+    }
+    return false;
+  }
+
   /// The v1 `raw_recording` for trips with fewer than 50 fused samples.
   ///
   /// The backend's v1 path stores its own durable recording under the same
@@ -513,8 +562,12 @@ class ChunkStreamBuilder {
           startedAtMs: start,
           endedAtMs: ceiling,
         )) {
-          if (gps.length >= maxRawGpsSamples) break;
-          if (point.timestampMs <= lastGpsTs) continue;
+          if (gps.length >= maxRawGpsSamples) {
+            throw const FormatException('Raw GPS sample limit exceeded');
+          }
+          if (point.timestampMs <= lastGpsTs) {
+            throw const FormatException('Raw GPS timestamps overlap');
+          }
           lastGpsTs = point.timestampMs;
           gps.add(point);
         }
@@ -523,8 +576,12 @@ class ChunkStreamBuilder {
           startedAtMs: start,
           endedAtMs: ceiling,
         )) {
-          if (motion.length >= maxRawMotionSamples) break;
-          if (point.timestampMs <= lastMotionTs) continue;
+          if (motion.length >= maxRawMotionSamples) {
+            throw const FormatException('Raw motion sample limit exceeded');
+          }
+          if (point.timestampMs <= lastMotionTs) {
+            throw const FormatException('Raw motion timestamps overlap');
+          }
           lastMotionTs = point.timestampMs;
           motion.add(point);
         }

@@ -70,11 +70,12 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'))
         ..httpClientAdapter = adapter;
       final storage = MockSecureStorage();
-      when(() => storage.saveToken(any())).thenAnswer((_) async {});
-      when(() => storage.saveUserId(any())).thenAnswer((_) async {});
-      when(() => storage.saveIsGuest(any())).thenAnswer((_) async {});
-      when(() => storage.saveName(any())).thenAnswer((_) async {});
-      when(() => storage.saveCarId(any())).thenAnswer((_) async {});
+      when(
+        () => storage.writeBundle(
+          session: any(named: 'session'),
+          pendingMigration: any(named: 'pendingMigration'),
+        ),
+      ).thenAnswer((_) async {});
       repository = AuthRepository(api: AuthApi(dio), storage: storage);
     });
 
@@ -304,12 +305,17 @@ void main() {
       'restores the saved owner profile without hardcoded defaults',
       () async {
         final storage = MockSecureStorage();
-        when(() => storage.getToken()).thenAnswer((_) async => 'jwt');
-        when(() => storage.getUserId())
-            .thenAnswer((_) async => 'account_alice');
-        when(() => storage.getIsGuest()).thenAnswer((_) async => false);
-        when(() => storage.getName()).thenAnswer((_) async => 'alice');
-        when(() => storage.getCarId()).thenAnswer((_) async => 'jolion_2021');
+        when(() => storage.readBundle()).thenAnswer(
+          (_) async => {
+            'session': {
+              'token': 'jwt',
+              'user_id': 'account_alice',
+              'is_guest': false,
+              'name': 'alice',
+              'car_id': 'jolion_2021',
+            },
+          },
+        );
 
         // Offline: every request fails before reaching the server.
         final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
@@ -333,11 +339,17 @@ void main() {
 
     test('an expired token still keeps the stored session', () async {
       final storage = MockSecureStorage();
-      when(() => storage.getToken()).thenAnswer((_) async => 'jwt');
-      when(() => storage.getUserId()).thenAnswer((_) async => 'account_alice');
-      when(() => storage.getIsGuest()).thenAnswer((_) async => false);
-      when(() => storage.getName()).thenAnswer((_) async => 'alice');
-      when(() => storage.getCarId()).thenAnswer((_) async => null);
+      when(() => storage.readBundle()).thenAnswer(
+        (_) async => {
+          'session': {
+            'token': 'jwt',
+            'user_id': 'account_alice',
+            'is_guest': false,
+            'name': 'alice',
+            'car_id': null,
+          },
+        },
+      );
 
       final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
       dio.httpClientAdapter = _RecordingAdapter(
@@ -354,16 +366,23 @@ void main() {
 
     test('online startup refreshes the profile from /auth/me', () async {
       final storage = MockSecureStorage();
-      when(() => storage.getToken()).thenAnswer((_) async => 'jwt');
-      when(() => storage.getUserId()).thenAnswer((_) async => 'stale_id');
-      when(() => storage.getIsGuest()).thenAnswer((_) async => false);
-      when(() => storage.getName()).thenAnswer((_) async => 'stale');
-      when(() => storage.getCarId()).thenAnswer((_) async => 'stale_car');
-      when(() => storage.saveToken(any())).thenAnswer((_) async {});
-      when(() => storage.saveUserId(any())).thenAnswer((_) async {});
-      when(() => storage.saveIsGuest(any())).thenAnswer((_) async {});
-      when(() => storage.saveName(any())).thenAnswer((_) async {});
-      when(() => storage.saveCarId(any())).thenAnswer((_) async {});
+      when(() => storage.readBundle()).thenAnswer(
+        (_) async => {
+          'session': {
+            'token': 'jwt',
+            'user_id': 'stale_id',
+            'is_guest': false,
+            'name': 'stale',
+            'car_id': 'stale_car',
+          },
+        },
+      );
+      when(
+        () => storage.writeBundle(
+          session: any(named: 'session'),
+          pendingMigration: any(named: 'pendingMigration'),
+        ),
+      ).thenAnswer((_) async {});
 
       final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
       dio.httpClientAdapter = _RecordingAdapter(
@@ -384,7 +403,12 @@ void main() {
 
       expect(restored?.token, 'fresh_jwt');
       expect(restored?.name, 'alice');
-      verify(() => storage.saveName('alice')).called(1);
+      verify(
+        () => storage.writeBundle(
+          session: any(named: 'session'),
+          pendingMigration: null,
+        ),
+      ).called(1);
     });
   });
 
@@ -403,7 +427,7 @@ void main() {
       dio = DioClientFactory.create(
         baseUrl: 'http://localhost:8000',
         loadAuthToken: () async => storedToken,
-        onUnauthorized: unauthorizedCalls.add,
+        onUnauthorized: (status, _) => unauthorizedCalls.add(status),
       )..httpClientAdapter = adapter;
     });
 

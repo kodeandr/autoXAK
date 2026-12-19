@@ -1266,14 +1266,13 @@ void main() {
         );
         final second = chunks.last;
         final motion = _motionJson(trip.startedAtMs + 6000, 40);
+        final gps = _gpsJson(trip.startedAtMs + 6000, 5);
         await (await db.db).update(
           'pending_chunks',
           {
             'motion_samples': motion,
-            'payload_hash': ChunkStreamBuilder.hashChunk(
-              second.gpsSamples,
-              motion,
-            ),
+            'gps_samples': gps,
+            'payload_hash': ChunkStreamBuilder.hashChunk(gps, motion),
           },
           where: 'session_id = ? AND sequence = ?',
           whereArgs: [trip.sessionId, second.sequence],
@@ -1301,6 +1300,236 @@ void main() {
         expect(
           (await db.getPendingTrip(trip.sessionId, userId: _user))?.status,
           'SYNCED',
+        );
+      },
+    );
+
+    test('mismatched JWT owner cannot drain the queue', () async {
+      await _queueTrip(
+        db,
+        sessionId: 'wrong-owner',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      final payload = base64Url
+          .encode(utf8.encode(jsonEncode({'sub': 'another-user'})))
+          .replaceAll('=', '');
+      final mismatched = OfflineSyncEngine(
+        db: db,
+        userId: _user,
+        token: 'header.$payload.signature',
+        apiV2: v2,
+        apiV1: v1,
+      );
+      addTearDown(mismatched.dispose);
+      await mismatched.sync();
+      expect(
+        (await db.getPendingTrip('wrong-owner', userId: _user))?.status,
+        'PENDING',
+      );
+      verifyNever(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      );
+    });
+
+    test('HTTP 500 backs off only its own trip', () async {
+      await _queueTrip(
+        db,
+        sessionId: 'trip-a',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      await _queueTrip(
+        db,
+        sessionId: 'trip-b',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      when(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenAnswer((call) async {
+        final id = call.namedArguments[#sessionId] as String;
+        if (id == 'trip-a') throw _dioError(500);
+        return {'session_id': id, 'status': 'RECORDED'};
+      });
+      await engine.sync();
+      expect(
+        (await db.getPendingTrip('trip-a', userId: _user))?.status,
+        'PENDING',
+      );
+      expect(
+        (await db.getPendingTrip('trip-b', userId: _user))?.status,
+        'SYNCED',
+      );
+    });
+
+    test('raw v1 conflict reconciles a matching recording via v2', () async {
+      final trip = await _queueTrip(
+        db,
+        sessionId: 'raw-conflict',
+        chunkCount: 1,
+        motionPerChunk: 1,
+      );
+      when(
+        () => v1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenThrow(_dioError(409));
+      when(() => v2.getTripDetails(trip.sessionId)).thenAnswer(
+        (_) async => {
+          'trip_id': trip.sessionId,
+          'started_at_ms': trip.startedAtMs,
+          'status': 'recording',
+          'chunk_count': 0,
+        },
+      );
+      await engine.sync();
+      final saved = await db.getPendingTrip(trip.sessionId, userId: _user);
+      expect(saved?.status, 'SYNCED');
+      expect(jsonDecode(saved!.serverResult!)['status'], 'RECORDED');
+      verify(
+        () => v2.uploadChunk(
+          tripId: trip.sessionId,
+          sequence: 0,
+          payload: any(named: 'payload'),
+        ),
+      ).called(1);
+      verify(
+        () => v2.completeTrip(
+          tripId: trip.sessionId,
+          endedAtMs: any(named: 'endedAtMs'),
+          chunkCount: 1,
+          endReason: any(named: 'endReason'),
+        ),
+      ).called(1);
+    });
+
+    test(
+      'completed v2 conflict retains chunks when server content differs',
+      () async {
+        final trip = await _queueTrip(
+          db,
+          sessionId: 'completed-conflict',
+          chunkCount: 1,
+          motionPerChunk: 1,
+        );
+        when(
+          () => v1.submitSession(
+            sessionId: any(named: 'sessionId'),
+            userId: any(named: 'userId'),
+            carId: any(named: 'carId'),
+            telemetryStream: any(named: 'telemetryStream'),
+            rawRecording: any(named: 'rawRecording'),
+          ),
+        ).thenThrow(_dioError(409));
+        when(() => v2.getTripDetails(trip.sessionId)).thenAnswer(
+          (_) async => {
+            'trip_id': trip.sessionId,
+            'started_at_ms': trip.startedAtMs,
+            'status': 'completed',
+            'chunk_count': 1,
+          },
+        );
+        when(
+          () => v2.uploadChunk(
+            tripId: trip.sessionId,
+            sequence: 0,
+            payload: any(named: 'payload'),
+          ),
+        ).thenThrow(_dioError(409));
+        await engine.sync();
+        expect(
+          (await db.getPendingTrip(trip.sessionId, userId: _user))?.status,
+          'FAILED_PERMANENT',
+        );
+        expect(
+          await db.getPendingChunksForTrip(trip.sessionId, userId: _user),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'oversized raw recording uses v2 and preserves chunks on rejection',
+      () async {
+        final start = _epoch - 11000000;
+        const id = 'large-raw';
+        await db.insertPendingTrip(
+          PendingTripRow(
+            sessionId: id,
+            userId: _user,
+            carId: _car,
+            startedAtMs: start,
+            endedAtMs: _epoch,
+            createdAt: _epoch,
+            endReason: 'user',
+            status: 'PENDING',
+            uploadAttempts: 0,
+          ),
+        );
+        for (var sequence = 0; sequence < 1001; sequence++) {
+          final points = jsonEncode(
+            List.generate(
+              500,
+              (i) => MotionPoint(
+                timestampMs: start + (sequence * 500 + i) * 20,
+                accelerationIncludesGravity: true,
+              ).toJson(),
+            ),
+          );
+          await db.insertPendingChunk(
+            PendingChunkRow(
+              sessionId: id,
+              sequence: sequence,
+              gpsSamples: '[]',
+              motionSamples: points,
+              payloadHash: ChunkStreamBuilder.hashChunk('[]', points),
+              createdAt: _epoch,
+            ),
+            userId: _user,
+          );
+        }
+        when(
+          () => v2.createTrip(
+            tripId: id,
+            startedAtMs: any(named: 'startedAtMs'),
+            vehicle: any(named: 'vehicle'),
+            device: any(named: 'device'),
+          ),
+        ).thenThrow(_dioError(422));
+        await engine.sync();
+        expect(
+          (await db.getPendingTrip(id, userId: _user))?.status,
+          'FAILED_PERMANENT',
+        );
+        expect(
+          await db.getPendingChunksForTrip(id, userId: _user),
+          hasLength(1001),
+        );
+        verifyNever(
+          () => v1.submitSession(
+            sessionId: any(named: 'sessionId'),
+            userId: any(named: 'userId'),
+            carId: any(named: 'carId'),
+            telemetryStream: any(named: 'telemetryStream'),
+            rawRecording: any(named: 'rawRecording'),
+          ),
         );
       },
     );
@@ -1832,7 +2061,7 @@ void main() {
       );
     });
 
-    test('wire chunk never exceeds 1000 points', () {
+    test('oversized wire chunks are rejected instead of losing points', () {
       final chunk = PendingChunkRow(
         sessionId: 'x',
         sequence: 0,
@@ -1841,15 +2070,14 @@ void main() {
         motionSamples: _motionJson(_epoch, 900),
         createdAt: _epoch,
       );
-      final body = ChunkStreamBuilder.wireChunkPayload(
-        chunk,
-        startedAtMs: _epoch,
-        endedAtMs: _epoch + 86400000,
+      expect(
+        () => ChunkStreamBuilder.wireChunkPayload(
+          chunk,
+          startedAtMs: _epoch,
+          endedAtMs: _epoch + 86400000,
+        ),
+        throwsFormatException,
       );
-      final total =
-          (body['gps'] as List).length + (body['motion'] as List).length;
-      expect(total, lessThanOrEqualTo(1000));
-      expect(total, greaterThanOrEqualTo(1));
     });
   });
 }

@@ -9,32 +9,48 @@ class AuthRepository {
   final AuthApi api;
   final SecureStorage storage;
 
-  AuthRepository({
-    required this.api,
-    required this.storage,
-  });
+  AuthRepository({required this.api, required this.storage});
 
-  /// Current in-memory session (for fast checks during app lifecycle)
   AuthSession? _currentSession;
 
-  /// Get the session for app startup.
-  ///
-  /// Online: `/auth/me` is the source of truth for the owner profile.
-  /// Offline: the previously saved profile is restored from storage, so the
-  /// app opens with the real name and vehicle instead of a placeholder.
-  /// An expired token (401) still yields the stored session — dropping it
-  /// would orphan local trips that have not synced yet.
+  Future<Map<String, dynamic>?> get pendingMigration async {
+    final bundle = await storage.readBundle();
+    final pending = bundle?['pending_migration'];
+    if (pending == null) return null;
+    final session = bundle?['session'];
+    if (pending is! Map ||
+        session is! Map ||
+        session['token'] is! String ||
+        session['user_id'] is! String ||
+        pending['to_user_id'] != session['user_id'] ||
+        !SecureStorage.jwtSubjectMatches(
+          session['token'] as String,
+          session['user_id'] as String,
+        )) {
+      throw StateError('Повреждён журнал переноса поездок');
+    }
+    return Map<String, dynamic>.from(pending);
+  }
+
+  Future<void> completePendingMigration() async {
+    final bundle = await storage.readBundle();
+    if (bundle == null) return;
+    final session = bundle['session'];
+    if (session is Map) {
+      await storage.writeBundle(session: Map<String, dynamic>.from(session));
+    }
+  }
+
+  /// Online verification refreshes the profile; offline startup keeps the
+  /// atomically stored owner session to avoid orphaning queued trips.
   Future<AuthSession?> getCurrentSession() async {
     if (_currentSession != null) return _currentSession;
-
     final stored = await _readStoredSession();
     if (stored == null) return null;
-
     try {
       return await verifySession();
     } on AuthException catch (e) {
       if (e.isNetworkError || e.isUnauthorized) {
-        // Offline or expired — keep working against the saved session.
         _currentSession = stored;
         return stored;
       }
@@ -42,37 +58,24 @@ class AuthRepository {
     }
   }
 
-  /// Verify/refresh session via `/api/v1/auth/me`
   Future<AuthSession> verifySession() async {
     final response = await api.getMe();
-    final session = AuthSession(
-      token: response.token,
-      userId: response.userId,
-      name: response.name,
-      carId: response.carId,
-      isGuest: response.isGuest,
-    );
+    final session = _sessionFromResponse(response);
+    _validateOwner(session);
     await _saveSession(session);
     _currentSession = session;
     return session;
   }
 
-  /// Continue as guest
   Future<AuthSession> continueAsGuest() async {
     final response = await api.continueAsGuest();
-    final session = AuthSession(
-      token: response.token,
-      userId: response.userId,
-      name: response.name,
-      carId: response.carId,
-      isGuest: response.isGuest,
-    );
+    final session = _sessionFromResponse(response);
+    _validateOwner(session);
     await _saveSession(session);
     _currentSession = session;
     return session;
   }
 
-  /// Register with credentials (optionally merge from guest)
   Future<AuthSession> register({
     required String login,
     required String password,
@@ -84,10 +87,9 @@ class AuthRepository {
       guestToken: guestSession?.token,
       guestId: guestSession?.userId,
     );
-    return _adopt(response);
+    return _adopt(response, guestSession: guestSession);
   }
 
-  /// Login with credentials (optionally merge from guest)
   Future<AuthSession> login({
     required String login,
     required String password,
@@ -99,54 +101,75 @@ class AuthRepository {
       guestToken: guestSession?.token,
       guestId: guestSession?.userId,
     );
-    return _adopt(response);
+    return _adopt(response, guestSession: guestSession);
   }
 
-  /// Persist a freshly issued session and make it current.
-  Future<AuthSession> _adopt(AuthTokenResponse response) async {
-    final session = AuthSession(
-      token: response.token,
-      userId: response.userId,
-      name: response.name,
-      carId: response.carId,
-      isGuest: response.isGuest,
-    );
-    await _saveSession(session);
+  Future<AuthSession> _adopt(
+    AuthTokenResponse response, {
+    AuthSession? guestSession,
+  }) async {
+    final session = _sessionFromResponse(response);
+    _validateOwner(session);
+    final pending =
+        guestSession != null && guestSession.userId != session.userId
+        ? {'from_user_id': guestSession.userId, 'to_user_id': session.userId}
+        : null;
+    await _saveSession(session, pendingMigration: pending);
     _currentSession = session;
     return session;
   }
 
-  /// Logout
   Future<void> logout() async {
     _currentSession = null;
     await storage.clear();
   }
 
-  /// Read the last session persisted on this device.
   Future<AuthSession?> _readStoredSession() async {
-    final token = await storage.getToken();
-    final userId = await storage.getUserId();
-    if (token == null || userId == null) return null;
-
-    final isGuest = await storage.getIsGuest();
-    final name = await storage.getName();
-    final carId = await storage.getCarId();
-
-    return AuthSession(
-      token: token,
-      userId: userId,
-      name: name ?? (isGuest ? 'Гость' : userId),
-      carId: carId ?? 'haval_jolion_15t_4wd',
-      isGuest: isGuest,
-    );
+    final bundle = await storage.readBundle();
+    final value = bundle?['session'];
+    if (value is! Map) return null;
+    try {
+      final session = AuthSession(
+        token: value['token'] as String,
+        userId: value['user_id'] as String,
+        name: value['name'] as String? ?? value['user_id'] as String,
+        carId: value['car_id'] as String? ?? 'haval_jolion_15t_4wd',
+        isGuest: value['is_guest'] as bool? ?? false,
+      );
+      _validateOwner(session);
+      return session;
+    } on Object {
+      return null;
+    }
   }
 
-  /// Save session to secure storage
-  Future<void> _saveSession(AuthSession session) async {
-    await storage.saveToken(session.token);
-    await storage.saveUserId(session.userId);
-    await storage.saveIsGuest(session.isGuest);
-    await storage.saveName(session.name);
-    await storage.saveCarId(session.carId);
+  AuthSession _sessionFromResponse(AuthTokenResponse response) => AuthSession(
+    token: response.token,
+    userId: response.userId,
+    name: response.name,
+    carId: response.carId,
+    isGuest: response.isGuest,
+  );
+
+  void _validateOwner(AuthSession session) {
+    if (!SecureStorage.jwtSubjectMatches(session.token, session.userId)) {
+      throw const AuthException(message: 'Сессия не соответствует владельцу');
+    }
+  }
+
+  Future<void> _saveSession(
+    AuthSession session, {
+    Map<String, dynamic>? pendingMigration,
+  }) async {
+    await storage.writeBundle(
+      session: {
+        'token': session.token,
+        'user_id': session.userId,
+        'name': session.name,
+        'car_id': session.carId,
+        'is_guest': session.isGuest,
+      },
+      pendingMigration: pendingMigration,
+    );
   }
 }

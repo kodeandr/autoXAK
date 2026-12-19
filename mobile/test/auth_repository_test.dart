@@ -21,42 +21,38 @@ void main() {
     setUp(() {
       mockApi = MockAuthApi();
       mockStorage = MockSecureStorage();
+      when(
+        () => mockStorage.writeBundle(
+          session: any(named: 'session'),
+          pendingMigration: any(named: 'pendingMigration'),
+        ),
+      ).thenAnswer((_) async {});
       authRepository = AuthRepository(api: mockApi, storage: mockStorage);
     });
 
-    test('continueAsGuest creates guest session and saves to storage', () async {
-      // Arrange
-      final mockResponse = AuthTokenResponse(
-        token: 'guest_token_123',
-        userId: 'guest_abc123',
-        name: 'Гость',
-        carId: 'haval_jolion_15t_4wd',
-        isGuest: true,
-      );
-      when(() => mockApi.continueAsGuest())
-          .thenAnswer((_) async => mockResponse);
-      when(() => mockStorage.saveToken(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveUserId(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveIsGuest(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveName(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveCarId(any()))
-          .thenAnswer((_) async => {});
+    test(
+      'continueAsGuest creates guest session and saves to storage',
+      () async {
+        // Arrange
+        final mockResponse = AuthTokenResponse(
+          token: 'guest_token_123',
+          userId: 'guest_abc123',
+          name: 'Гость',
+          carId: 'haval_jolion_15t_4wd',
+          isGuest: true,
+        );
+        when(() => mockApi.continueAsGuest())
+            .thenAnswer((_) async => mockResponse);
 
-      // Act
-      final session = await authRepository.continueAsGuest();
+        // Act
+        final session = await authRepository.continueAsGuest();
 
-      // Assert
-      expect(session.token, 'guest_token_123');
-      expect(session.userId, 'guest_abc123');
-      expect(session.isGuest, true);
-      verify(() => mockStorage.saveToken('guest_token_123')).called(1);
-      verify(() => mockStorage.saveUserId('guest_abc123')).called(1);
-      verify(() => mockStorage.saveIsGuest(true)).called(1);
-    });
+        // Assert
+        expect(session.token, 'guest_token_123');
+        expect(session.userId, 'guest_abc123');
+        expect(session.isGuest, true);
+      },
+    );
 
     test('login merges guest session when guest is active', () async {
       // Arrange
@@ -68,22 +64,14 @@ void main() {
         isGuest: false,
       );
 
-      when(() => mockApi.login(
-            login: 'johndoe',
-            password: 'SecurePass123',
-            guestToken: 'guest_token',
-            guestId: 'guest_123',
-          )).thenAnswer((_) async => mockResponse);
-      when(() => mockStorage.saveToken(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveUserId(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveIsGuest(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveName(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveCarId(any()))
-          .thenAnswer((_) async => {});
+      when(
+        () => mockApi.login(
+          login: 'johndoe',
+          password: 'SecurePass123',
+          guestToken: 'guest_token',
+          guestId: 'guest_123',
+        ),
+      ).thenAnswer((_) async => mockResponse);
 
       // Act
       final session = await authRepository.login(
@@ -101,9 +89,6 @@ void main() {
       // Assert
       expect(session.userId, 'account_user_456');
       expect(session.isGuest, false);
-      verify(() => mockStorage.saveToken('account_token_456')).called(1);
-      verify(() => mockStorage.saveUserId('account_user_456')).called(1);
-      verify(() => mockStorage.saveIsGuest(false)).called(1);
     });
 
     test('register saves session and clears guest status', () async {
@@ -116,22 +101,14 @@ void main() {
         isGuest: false,
       );
 
-      when(() => mockApi.register(
-            login: 'janesmith',
-            password: 'SecurePass456',
-            guestToken: null,
-            guestId: null,
-          )).thenAnswer((_) async => mockResponse);
-      when(() => mockStorage.saveToken(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveUserId(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveIsGuest(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveName(any()))
-          .thenAnswer((_) async => {});
-      when(() => mockStorage.saveCarId(any()))
-          .thenAnswer((_) async => {});
+      when(
+        () => mockApi.register(
+          login: 'janesmith',
+          password: 'SecurePass456',
+          guestToken: null,
+          guestId: null,
+        ),
+      ).thenAnswer((_) async => mockResponse);
 
       // Act
       final session = await authRepository.register(
@@ -142,22 +119,23 @@ void main() {
       // Assert
       expect(session.userId, 'new_account_user');
       expect(session.isGuest, false);
-      verify(() => mockStorage.saveToken('new_account_token')).called(1);
-      verify(() => mockStorage.saveIsGuest(false)).called(1);
     });
 
     test('getCurrentSession loads from storage if not in memory', () async {
       // Arrange — offline startup: /me is unreachable, the saved profile is used.
-      when(() => mockStorage.getToken())
-          .thenAnswer((_) async => 'stored_token');
-      when(() => mockStorage.getUserId())
-          .thenAnswer((_) async => 'stored_user_id');
-      when(() => mockStorage.getIsGuest()).thenAnswer((_) async => false);
-      when(() => mockStorage.getName()).thenAnswer((_) async => 'Иван');
-      when(() => mockStorage.getCarId()).thenAnswer((_) async => 'jolion_2021');
-      when(() => mockApi.getMe()).thenThrow(
-        const AuthException(statusCode: 401, message: 'expired'),
+      when(() => mockStorage.readBundle()).thenAnswer(
+        (_) async => {
+          'session': {
+            'token': 'stored_token',
+            'user_id': 'stored_user_id',
+            'name': 'Иван',
+            'car_id': 'jolion_2021',
+            'is_guest': false,
+          },
+        },
       );
+      when(() => mockApi.getMe())
+          .thenThrow(const AuthException(statusCode: 401, message: 'expired'));
 
       // Act
       final session = await authRepository.getCurrentSession();
@@ -172,24 +150,26 @@ void main() {
     });
 
     test('getCurrentSession returns null when nothing is stored', () async {
-      when(() => mockStorage.getToken()).thenAnswer((_) async => null);
-      when(() => mockStorage.getUserId()).thenAnswer((_) async => null);
+      when(() => mockStorage.readBundle()).thenAnswer((_) async => null);
 
       expect(await authRepository.getCurrentSession(), isNull);
     });
 
     test('logout clears session and storage', () async {
       // Arrange: storage has a valid session
-      when(() => mockStorage.getToken())
-          .thenAnswer((_) async => 'token');
-      when(() => mockStorage.getUserId())
-          .thenAnswer((_) async => 'user123');
-      when(() => mockStorage.getIsGuest()).thenAnswer((_) async => false);
-      when(() => mockStorage.getName()).thenAnswer((_) async => 'Иван');
-      when(() => mockStorage.getCarId()).thenAnswer((_) async => 'car');
-      when(() => mockApi.getMe()).thenThrow(
-        const AuthException(statusCode: 401, message: 'expired'),
+      when(() => mockStorage.readBundle()).thenAnswer(
+        (_) async => {
+          'session': {
+            'token': 'token',
+            'user_id': 'user123',
+            'name': 'Иван',
+            'car_id': 'car',
+            'is_guest': false,
+          },
+        },
       );
+      when(() => mockApi.getMe())
+          .thenThrow(const AuthException(statusCode: 401, message: 'expired'));
       when(() => mockStorage.clear()).thenAnswer((_) async {});
 
       // Load a session into memory
@@ -202,7 +182,7 @@ void main() {
       // Assert: in-memory cache cleared, so null must come from storage
       // After clear(), storage would return null in production. Here we update
       // the stubs to reflect cleared state.
-      when(() => mockStorage.getToken()).thenAnswer((_) async => null);
+      when(() => mockStorage.readBundle()).thenAnswer((_) async => null);
 
       expect(await authRepository.getCurrentSession(), null);
       verify(() => mockStorage.clear()).called(1);

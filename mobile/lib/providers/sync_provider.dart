@@ -4,10 +4,10 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/datasources/local/app_database.dart';
+import '../data/datasources/local/secure_storage.dart';
 import '../data/datasources/remote/dio_client.dart';
 import '../env.dart';
-
-import '../data/datasources/local/app_database.dart';
 import '../data/services/offline_sync_engine.dart';
 import '../domain/models/auth_session.dart';
 import '../data/datasources/remote/recordings_api.dart';
@@ -33,6 +33,7 @@ final offlineSyncEngineProvider = FutureProvider<OfflineSyncEngine?>((
   final reauth = ref.watch(reauthRequiredProvider);
   if (identity == null || reauth) return null;
   final (userId, token) = identity;
+  if (!SecureStorage.jwtSubjectMatches(token, userId)) return null;
   var disposed = false;
   OfflineSyncEngine? engine;
   final cancelToken = CancelToken();
@@ -59,7 +60,7 @@ final offlineSyncEngineProvider = FutureProvider<OfflineSyncEngine?>((
     onAuthRequired: () {
       final current = ref.read(authProvider).asData?.value;
       if (current?.userId == userId && current?.token == token) {
-        ref.read(authUnauthorizedHandlerProvider)(401);
+        ref.read(authUnauthorizedHandlerProvider)(401, token);
       }
     },
   );
@@ -81,11 +82,7 @@ void refreshSyncQueueRef(dynamic ref) {
 /// The engine emits this for every chunk acknowledgement, retry re-arm, status
 /// change and successful submission — including drains the user never started
 /// (connectivity regained, retry timer). Accepts both `Ref` and `WidgetRef`.
-void refreshAfterSyncChange(
-  dynamic ref,
-  String? sessionId, [
-  String? userId,
-]) {
+void refreshAfterSyncChange(dynamic ref, String? sessionId, [String? userId]) {
   refreshSyncQueueRef(ref);
   if (sessionId != null) ref.invalidate(localTripProvider(sessionId));
   ref.invalidate(historyProvider);
@@ -177,11 +174,12 @@ final deleteQueuedTripProvider = Provider<QueuedTripAction>(
 
 /// Delete a trip from the local queue
 Future<void> deleteQueuedTrip(WidgetRef ref, String sessionId) async {
-  final db = await ref.read(appDatabaseProvider.future);
-  final userId = ref.read(authProvider).asData?.value?.userId;
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final userId = container.read(authProvider).asData?.value?.userId;
+  final db = await container.read(appDatabaseProvider.future);
   if (userId == null) return;
   await db.deletePendingTrip(sessionId, userId: userId);
-  refreshSyncQueueRef(ref);
+  refreshSyncQueueRef(container);
 }
 
 /// Re-arm and sync only the given trip.
@@ -189,16 +187,11 @@ Future<void> deleteQueuedTrip(WidgetRef ref, String sessionId) async {
 /// Also refreshes the history and dashboard views: a successful retry turns a
 /// local `PENDING` row into a server-synced trip with a real result.
 Future<void> retryQueuedTrip(WidgetRef ref, String sessionId) async {
-  final engine = await readSyncEngine(ref);
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final userId = container.read(authProvider).asData?.value?.userId;
+  final engine = await readSyncEngine(container);
   await engine?.retryTrip(sessionId);
-  refreshSyncQueueRef(ref);
-  ref.invalidate(localTripProvider(sessionId));
-  final userId = ref.read(authProvider).asData?.value?.userId;
-  if (userId != null) {
-    ref.invalidate(historyProvider);
-    ref.invalidate(dashboardSnapshotProvider(userId));
-    ref.invalidate(dashboardProvider(userId));
-  }
+  refreshAfterSyncChange(container, sessionId, userId);
 }
 
 /// One non-blocking drain attempt for a single queued trip.
@@ -207,34 +200,22 @@ Future<void> retryQueuedTrip(WidgetRef ref, String sessionId) async {
 /// online trip then transitions to its real server result in place, without
 /// the user leaving the screen. Returns `true` when the trip reached `SYNCED`.
 Future<bool> attemptSyncForTrip(WidgetRef ref, String sessionId) async {
-  final engine = await readSyncEngine(ref);
+  final container = ProviderScope.containerOf(ref.context, listen: false);
+  final userId = container.read(authProvider).asData?.value?.userId;
+  final engine = await readSyncEngine(container);
   if (engine == null) return false;
   try {
     await engine.retryTrip(sessionId);
   } catch (_) {
-    // A failed attempt leaves the row exactly as it was; the page keeps
-    // showing the honest pending state.
+    // A failed attempt leaves the row available for a later retry.
   }
-  refreshSyncQueueRef(ref);
-  ref.invalidate(localTripProvider(sessionId));
-  final userId = ref.read(authProvider).asData?.value?.userId;
-  // Reading the row back is a courtesy, not a requirement: the engine already
-  // emitted its own change, and a storage hiccup here must not surface as a
-  // failed screen on top of an attempt that may well have succeeded.
-  String? status;
+  refreshAfterSyncChange(container, sessionId, userId);
   try {
-    final db = await ref.read(appDatabaseProvider.future);
-    status = userId == null
-        ? null
-        : (await db.getPendingTrip(sessionId, userId: userId))?.status;
+    final db = await container.read(appDatabaseProvider.future);
+    return userId != null &&
+        (await db.getPendingTrip(sessionId, userId: userId))?.status ==
+            'SYNCED';
   } catch (_) {
-    status = null;
+    return false;
   }
-  final synced = status == 'SYNCED';
-  if (synced && userId != null) {
-    ref.invalidate(historyProvider);
-    ref.invalidate(dashboardSnapshotProvider(userId));
-    ref.invalidate(dashboardProvider(userId));
-  }
-  return synced;
 }

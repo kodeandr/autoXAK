@@ -12,6 +12,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../datasources/local/app_database.dart';
+import '../datasources/local/secure_storage.dart';
 import '../datasources/remote/recordings_api.dart';
 import 'chunk_stream_builder.dart';
 
@@ -22,6 +23,7 @@ class _OpResult {
   final SyncOutcome outcome;
   final String? detail;
   final Duration? retryAfter;
+  final bool rateLimited;
 
   /// `complete` detected a server-side chunk gap: worth one reconcile pass.
   final bool reconcile;
@@ -30,6 +32,7 @@ class _OpResult {
     this.outcome, {
     this.detail,
     this.retryAfter,
+    this.rateLimited = false,
     this.reconcile = false,
   });
 
@@ -55,7 +58,8 @@ class OfflineSyncEngine {
   bool _disposed = false;
   final CancelToken cancelToken;
   final _changes = StreamController<String?>.broadcast();
-  DateTime? _retryNotBefore;
+  DateTime? _rateLimitNotBefore;
+  final Map<String, DateTime> _tripRetryNotBefore = {};
 
   Stream<String?> get changes => _changes.stream;
   void _changed(String? sessionId) {
@@ -108,6 +112,7 @@ class OfflineSyncEngine {
 
   void startMonitoring() {
     _connectivitySub?.cancel();
+    if (!SecureStorage.jwtSubjectMatches(token, userId)) return;
     if (_connectivity == null) return;
     _connectivitySub = _connectivity.onConnectivityChanged.listen((results) {
       if (!results.contains(ConnectivityResult.none)) {
@@ -134,7 +139,11 @@ class OfflineSyncEngine {
   // ── main drain loop ───────────────────────────────────────────
 
   Future<void> sync() {
-    if (_disposed || _authPaused) return Future.value();
+    if (_disposed ||
+        _authPaused ||
+        !SecureStorage.jwtSubjectMatches(token, userId)) {
+      return Future.value();
+    }
     final active = _activeSync;
     if (active != null) {
       _resyncRequested = true;
@@ -149,14 +158,22 @@ class OfflineSyncEngine {
     do {
       _resyncRequested = false;
       if (_disposed || _authPaused) return;
-      final deadline = _retryNotBefore;
-      if (deadline != null && DateTime.now().isBefore(deadline)) return;
+      final deadline = _rateLimitNotBefore;
+      if (deadline != null && DateTime.now().isBefore(deadline)) {
+        _scheduleRetry();
+        return;
+      }
       final trips = await _db.getPendingTrips(userId);
       for (final trip in trips) {
+        final tripDeadline = _tripRetryNotBefore[trip.sessionId];
+        if (tripDeadline != null && DateTime.now().isBefore(tripDeadline)) {
+          continue;
+        }
+        _tripRetryNotBefore.remove(trip.sessionId);
         if (_disposed ||
             _authPaused ||
-            (_retryNotBefore != null &&
-                DateTime.now().isBefore(_retryNotBefore!))) {
+            (_rateLimitNotBefore != null &&
+                DateTime.now().isBefore(_rateLimitNotBefore!))) {
           break;
         }
         try {
@@ -180,10 +197,12 @@ class OfflineSyncEngine {
         }
       }
     } while (_resyncRequested && !_disposed && !_authPaused);
+    _scheduleRetry();
   }
 
   Future<void> retryTrip(String sessionId) async {
     if (_disposed) return;
+    _tripRetryNotBefore.remove(sessionId);
     if (!await _db.resetTripForRetry(sessionId, userId: userId)) return;
     if (_disposed) return;
     _changed(sessionId);
@@ -200,6 +219,20 @@ class OfflineSyncEngine {
     final rawRecording =
         inspection.count < ChunkStreamBuilder.minTelemetrySamples ||
         inspection.hasGap;
+
+    if (rawRecording && await ChunkStreamBuilder.rawLimitsExceeded(_db, trip)) {
+      final vehicle = await _vehicleProfileFor(trip);
+      if (_disposed) return;
+      final outcome = await _syncV2Trip(trip, start, vehicle);
+      if (_disposed) return;
+      if (outcome.outcome != SyncOutcome.synced) {
+        await _handleSyncError(trip, outcome);
+        return;
+      }
+      await _markV2Recorded(trip);
+      return;
+    }
+
     if (!rawRecording) {
       final vehicle = await _vehicleProfileFor(trip);
       if (_disposed) return;
@@ -220,6 +253,20 @@ class OfflineSyncEngine {
     } else {
       await _handleSyncError(trip, outcome);
     }
+  }
+
+  Future<void> _markV2Recorded(PendingTripRow trip) async {
+    await _db.markTripSynced(
+      trip.sessionId,
+      userId: userId,
+      serverResult: jsonEncode({
+        'session_id': trip.sessionId,
+        'status': 'RECORDED',
+        'cost_savings_rub': null,
+        'duration_seconds': (trip.endedAtMs - trip.startedAtMs) / 1000,
+      }),
+    );
+    _changed(trip.sessionId);
   }
 
   /// A `VehicleProfile`-shaped map: only its allowed fields, non-empty
@@ -265,7 +312,9 @@ class OfflineSyncEngine {
     final create = await _createTripOnServer(trip, vehicle);
     if (create.outcome != SyncOutcome.synced) return create;
 
-    final chunks = await _syncChunks(trip, start);
+    // Old clients could acknowledge a truncated projection of a local chunk.
+    // Replay even acknowledged chunks so the server verifies every payload.
+    final chunks = await _syncChunks(trip, start, force: true);
     if (chunks.failure != null) return chunks.failure!;
 
     final complete = await _completeTrip(trip, chunks.chunkCount);
@@ -541,11 +590,71 @@ class OfflineSyncEngine {
       _changed(trip.sessionId);
       return _OpResult.synced;
     } on DioException catch (e) {
+      if (includeRawRecording && e.response?.statusCode == 409) {
+        return _reconcileRawConflict(trip);
+      }
       return _classify(
         e,
         operation: 'Отправка сессии',
         conflictIsPermanent: true,
         rawServerMessages: true,
+      );
+    }
+  }
+
+  /// A matching id and start time alone cannot prove that a completed server
+  /// recording contains all local data. Replaying each chunk verifies its
+  /// payload hash on the server, including for already completed recordings.
+  Future<_OpResult> _reconcileRawConflict(PendingTripRow trip) async {
+    try {
+      final details = await _apiV2.getTripDetails(trip.sessionId);
+      final start = ChunkStreamBuilder.effectiveStartAtMs(trip);
+      final serverStart = details['started_at_ms'];
+      if (details['trip_id'] != trip.sessionId ||
+          serverStart is! int ||
+          (serverStart - start).abs() > 1000) {
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail: 'Серверная поездка не соответствует локальной',
+        );
+      }
+      final status = (details['status'] as String?)?.toUpperCase();
+      if (!const {
+        'RECORDING',
+        'COMPLETED',
+        'PROCESSED',
+        'RECORDED',
+      }.contains(status)) {
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail: 'Неизвестный статус серверной поездки',
+        );
+      }
+      final chunks = await _syncChunks(trip, start, force: true);
+      if (chunks.failure != null) return chunks.failure!;
+      if (status == 'RECORDING') {
+        final complete = await _completeTrip(trip, chunks.chunkCount);
+        if (complete.outcome != SyncOutcome.synced) return complete;
+      } else if (details['chunk_count'] != chunks.chunkCount) {
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail: 'Число фрагментов на сервере не совпадает',
+        );
+      }
+      if (_disposed) return const _OpResult(SyncOutcome.retryLater);
+      await _markV2Recorded(trip);
+      return _OpResult.synced;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        return const _OpResult(
+          SyncOutcome.failedPermanent,
+          detail: 'Серверная поездка не найдена у текущего владельца',
+        );
+      }
+      return _classify(
+        e,
+        operation: 'Проверка поездки',
+        conflictIsPermanent: true,
       );
     }
   }
@@ -579,6 +688,7 @@ class OfflineSyncEngine {
         SyncOutcome.retryLater,
         detail: 'Сервер ограничил частоту запросов; повтор позже',
         retryAfter: _retryAfterOf(e),
+        rateLimited: true,
       );
     }
     if (code == 400 || code == 422) {
@@ -627,8 +737,13 @@ class OfflineSyncEngine {
     if (result.outcome == SyncOutcome.retryLater) {
       if (result.retryAfter != null) lastRetryAfter = result.retryAfter;
       final deadline = now.add(result.retryAfter ?? backoffSchedule(attempts));
-      if (_retryNotBefore == null || deadline.isAfter(_retryNotBefore!)) {
-        _retryNotBefore = deadline;
+      if (result.rateLimited) {
+        if (_rateLimitNotBefore == null ||
+            deadline.isAfter(_rateLimitNotBefore!)) {
+          _rateLimitNotBefore = deadline;
+        }
+      } else {
+        _tripRetryNotBefore[trip.sessionId] = deadline;
       }
     }
     await _db.updatePendingTrip(trip.sessionId, {
@@ -644,13 +759,26 @@ class OfflineSyncEngine {
     if (result.outcome == SyncOutcome.authRequired) {
       onAuthRequired?.call();
     } else if (result.outcome == SyncOutcome.retryLater) {
-      _retryTimer?.cancel();
-      final delay = _retryNotBefore!.difference(DateTime.now());
-      _retryTimer = Timer(
-        delay.isNegative ? Duration.zero : delay,
-        () => sync(),
-      );
+      _scheduleRetry();
     }
+  }
+
+  void _scheduleRetry() {
+    _retryTimer?.cancel();
+    if (_disposed || _authPaused) return;
+    final now = DateTime.now();
+    final global = _rateLimitNotBefore;
+    if (global != null && global.isAfter(now)) {
+      _retryTimer = Timer(global.difference(now), () => sync());
+      return;
+    }
+    final deadlines =
+        _tripRetryNotBefore.values
+            .where((deadline) => deadline.isAfter(now))
+            .toList()
+          ..sort();
+    if (deadlines.isEmpty) return;
+    _retryTimer = Timer(deadlines.first.difference(now), () => sync());
   }
 
   static String _detailOf(DioException e) {

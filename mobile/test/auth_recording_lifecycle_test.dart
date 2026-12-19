@@ -14,7 +14,12 @@ import 'package:mobile/providers/database_provider.dart';
 import 'package:mobile/providers/recording_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class _AuthRepository extends Mock implements AuthRepository {}
+class _AuthRepository extends Mock implements AuthRepository {
+  _AuthRepository() {
+    when(() => pendingMigration).thenAnswer((_) async => null);
+    when(completePendingMigration).thenAnswer((_) async {});
+  }
+}
 
 class _WakeLock implements RecordingWakeLock {
   @override

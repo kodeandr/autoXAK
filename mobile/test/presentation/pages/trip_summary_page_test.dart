@@ -86,19 +86,26 @@ class _FakeSyncEngine extends OfflineSyncEngine {
   Future<void> retryTrip(String sessionId) async {}
 }
 
+class _DelayedSyncEngine extends _FakeSyncEngine {
+  final started = Completer<void>();
+  final finish = Completer<void>();
+
+  @override
+  Future<void> retryTrip(String sessionId) async {
+    started.complete();
+    await finish.future;
+  }
+}
+
 Widget _build(PendingTripRow row) {
   return ProviderScope(
     overrides: [
       authProvider.overrideWith(_FakeAuthNotifier.new),
-      localTripProvider(
-        'stored-session',
-      ).overrideWith((ref) async => row),
+      localTripProvider('stored-session').overrideWith((ref) async => row),
       // No engine in a widget test: the automatic attempt must degrade to
       // "nothing happened" and leave the honest pending state in place.
       offlineSyncEngineProvider.overrideWith((ref) async => null),
-      retryQueuedTripProvider.overrideWith(
-        (ref) => (self, sessionId) async {},
-      ),
+      retryQueuedTripProvider.overrideWith((ref) => (self, sessionId) async {}),
     ],
     child: MaterialApp(
       theme: AppTheme.buildTheme(),
@@ -109,8 +116,48 @@ Widget _build(PendingTripRow row) {
 
 void main() {
   group('TripSummaryPage', () {
+    testWidgets('leaving during retry does not access a disposed WidgetRef', (
+      tester,
+    ) async {
+      final engine = _DelayedSyncEngine();
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_FakeAuthNotifier.new),
+          localTripProvider('stored-session')
+              .overrideWith((ref) async => _row(status: 'FAILED_PERMANENT')),
+          offlineSyncEngineProvider.overrideWith((ref) async => engine),
+        ],
+      );
+      addTearDown(() {
+        container.dispose();
+        engine.dispose();
+      });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('trip-summary-retry')));
+      await tester.pump();
+      await engine.started.future;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: SizedBox()),
+        ),
+      );
+      engine.finish.complete();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
     testWidgets('renders the real synced server metrics', (tester) async {
-      await tester.pumpWidget(_build(_row(status: 'SYNCED', serverResult: _encode())));
+      await tester.pumpWidget(
+        _build(_row(status: 'SYNCED', serverResult: _encode())),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Выгода сохранена'), findsOneWidget);
@@ -141,7 +188,10 @@ void main() {
       // A result that only carries the session id: nothing else was sent.
       await tester.pumpWidget(
         _build(
-          _row(status: 'SYNCED', serverResult: '{"session_id":"stored-session"}'),
+          _row(
+            status: 'SYNCED',
+            serverResult: '{"session_id":"stored-session"}',
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -181,7 +231,9 @@ void main() {
       expect(find.text('4.2 км'), findsOneWidget);
     });
 
-    testWidgets('PROCESSED with a calculated saving credits it', (tester) async {
+    testWidgets('PROCESSED with a calculated saving credits it', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         _build(
           _row(
@@ -233,8 +285,7 @@ void main() {
               return synced
                   ? _row(
                       status: 'SYNCED',
-                      serverResult:
-                          '{"session_id":"stored-session","cost_savings_rub":10.5}',
+                      serverResult: '{"session_id":"stored-session","cost_savings_rub":10.5}',
                     )
                   : _row(status: 'PENDING');
             }),
@@ -255,9 +306,8 @@ void main() {
       // Simulate the engine finishing, then the page's refresh.
       synced = true;
       final element = tester.element(find.byType(TripSummaryPage));
-      ProviderScope.containerOf(element).invalidate(
-        localTripProvider('stored-session'),
-      );
+      ProviderScope.containerOf(element)
+          .invalidate(localTripProvider('stored-session'));
       await tester.pumpAndSettle();
 
       expect(find.text('Выгода сохранена'), findsOneWidget);
@@ -413,9 +463,8 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            localTripProvider(
-              'foreign-session',
-            ).overrideWith((ref) async => null),
+            localTripProvider('foreign-session')
+                .overrideWith((ref) async => null),
           ],
           child: MaterialApp(
             theme: AppTheme.buildTheme(),

@@ -18,7 +18,10 @@ final secureStorageProvider = Provider((ref) {
 });
 
 /// Callback invoked when a protected endpoint answers `401`.
-typedef AuthUnauthorizedCallback = void Function(int? statusCode);
+typedef AuthUnauthorizedCallback = void Function(
+  int? statusCode,
+  String? failedToken,
+);
 
 /// Hook for the `401` case — the offline sync engine listens here so local
 /// trips are kept (status `PENDING`) until the owner signs in again.
@@ -27,8 +30,11 @@ final reauthRequiredProvider = StateProvider<bool>((ref) => false);
 final authUnauthorizedHandlerProvider = Provider<AuthUnauthorizedCallback>((
   ref,
 ) {
-  return (statusCode) {
-    if (statusCode == 401) {
+  return (statusCode, failedToken) {
+    final activeToken = ref.read(authProvider).asData?.value?.token;
+    if (statusCode == 401 &&
+        failedToken != null &&
+        failedToken == activeToken) {
       ref.read(reauthRequiredProvider.notifier).state = true;
     }
   };
@@ -41,8 +47,8 @@ final dioClientProvider = Provider<Dio>((ref) {
   return DioClientFactory.create(
     baseUrl: AppEnvironment.backendUrl,
     loadAuthToken: storage.getToken,
-    onUnauthorized: (statusCode) =>
-        ref.read(authUnauthorizedHandlerProvider)(statusCode),
+    onUnauthorized: (statusCode, failedToken) =>
+        ref.read(authUnauthorizedHandlerProvider)(statusCode, failedToken),
   );
 });
 
@@ -66,15 +72,37 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   @override
   Future<AuthSession?> build() async {
     _authRepository = ref.watch(authRepositoryProvider);
+    await _resumePendingMigration();
     return _authRepository.getCurrentSession();
+  }
+
+  Future<void> _resumePendingMigration() async {
+    final pending = await _authRepository.pendingMigration;
+    if (pending == null) return;
+    final from = pending['from_user_id'] as String?;
+    final to = pending['to_user_id'] as String?;
+    if (from == null || to == null) {
+      throw StateError('Повреждён журнал переноса поездок');
+    }
+    final db = await ref.read(appDatabaseProvider.future);
+    await db.migrateGuestData(from, to);
+    await _authRepository.completePendingMigration();
   }
 
   /// Continue as guest
   Future<void> continueAsGuest() async {
+    await _resumePendingMigration();
+    final current = state.asData?.value;
+    if (current != null &&
+        current.isGuest &&
+        !ref.read(reauthRequiredProvider)) {
+      return;
+    }
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
       final session = await _authRepository.continueAsGuest();
+      ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
       state = AsyncValue.error(e, st);
@@ -91,6 +119,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
     required String login,
     required String password,
   }) async {
+    await _resumePendingMigration();
     final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
@@ -104,11 +133,13 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
       if (guestSession != null && guestSession.userId != session.userId) {
         final db = await ref.read(appDatabaseProvider.future);
         await db.migrateGuestData(guestSession.userId, session.userId);
+        await _authRepository.completePendingMigration();
       }
       ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
-      state = previous == null
+      final journalPending = await _authRepository.pendingMigration != null;
+      state = previous == null || journalPending
           ? AsyncValue.error(e, st)
           : AsyncValue.data(previous);
       rethrow;
@@ -117,6 +148,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
 
   /// Login with credentials, merging the guest session if one is active.
   Future<void> login({required String login, required String password}) async {
+    await _resumePendingMigration();
     final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
@@ -130,11 +162,13 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
       if (guestSession != null && guestSession.userId != session.userId) {
         final db = await ref.read(appDatabaseProvider.future);
         await db.migrateGuestData(guestSession.userId, session.userId);
+        await _authRepository.completePendingMigration();
       }
       ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
-      state = previous == null
+      final journalPending = await _authRepository.pendingMigration != null;
+      state = previous == null || journalPending
           ? AsyncValue.error(e, st)
           : AsyncValue.data(previous);
       rethrow;
@@ -144,7 +178,19 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   Future<void> updateActiveCarId(String carId) async {
     final session = state.asData?.value;
     if (session == null) return;
-    await ref.read(secureStorageProvider).saveCarId(carId);
+    final storage = ref.read(secureStorageProvider);
+    final bundle = await storage.readBundle();
+    final stored = bundle?['session'];
+    if (stored is Map &&
+        stored['user_id'] == session.userId &&
+        stored['token'] == session.token) {
+      final sessionData = Map<String, dynamic>.from(stored);
+      sessionData['car_id'] = carId;
+      await storage.writeBundle(
+        session: sessionData,
+        pendingMigration: bundle?['pending_migration'] as Map<String, dynamic>?,
+      );
+    }
     if (state.asData?.value?.userId == session.userId) {
       state = AsyncValue.data(session.copyWith(carId: carId));
     }
@@ -161,6 +207,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
 
   /// Logout
   Future<void> logout() async {
+    await _resumePendingMigration();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     await _authRepository.logout();
     ref.read(reauthRequiredProvider.notifier).state = false;

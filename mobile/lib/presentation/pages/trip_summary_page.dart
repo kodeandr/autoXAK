@@ -102,10 +102,13 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
               padding: EdgeInsets.symmetric(vertical: 40),
               child: Center(child: CircularProgressIndicator()),
             ),
-            error: (error, stack) =>
-                const _CenteredMessage('Не удалось прочитать сохранённую поездку'),
+            error: (error, stack) => const _CenteredMessage(
+              'Не удалось прочитать сохранённую поездку',
+            ),
             data: (row) {
-              if (row == null) return const _CenteredMessage('Поездка не найдена');
+              if (row == null) {
+                return const _CenteredMessage('Поездка не найдена');
+              }
               final result = decodeServerResult(row.serverResult);
               if (row.status == 'SYNCED' && result != null) {
                 return _SyncedResult(result: result, fallback: row);
@@ -151,6 +154,7 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
     setState(() => _syncing = true);
     try {
       await ref.read(retryQueuedTripProvider)(ref, sessionId);
+      if (!mounted) return;
       ref.invalidate(localTripProvider(sessionId));
       refreshAfterSyncChange(ref, sessionId);
     } finally {
@@ -176,7 +180,8 @@ class _SyncedResult extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final data = TripResult.fromJson(result);
-    final duration = data.durationSeconds ??
+    final duration =
+        data.durationSeconds ??
         (fallback.endedAtMs - fallback.startedAtMs) / 1000;
 
     // Two different promises live on this screen: the trip reaching the
@@ -230,7 +235,10 @@ class _SyncedResult extends StatelessWidget {
         const SizedBox(height: 24),
         _MetricGrid(
           cells: [
-            ('Плавность', data.smoothScore == null ? kNoData : '${data.smoothScore}/100'),
+            (
+              'Плавность',
+              data.smoothScore == null ? kNoData : '${data.smoothScore}/100',
+            ),
             ('Резкие старты', data.harshAccelCount?.toString() ?? kNoData),
             ('Резкие торможения', data.harshBrakeCount?.toString() ?? kNoData),
             ('Простой', _idleLabel(data)),
@@ -240,7 +248,9 @@ class _SyncedResult extends StatelessWidget {
             ),
             (
               'Длительность',
-              duration.toDouble() <= 0 ? kNoData : _durationLabel(duration.toDouble()),
+              duration.toDouble() <= 0
+                  ? kNoData
+                  : _durationLabel(duration.toDouble()),
             ),
           ],
         ),
@@ -318,7 +328,10 @@ class _PendingResult extends StatelessWidget {
               SizedBox(width: 10),
               Text(
                 'Отправка на сервер…',
-                style: TextStyle(fontSize: 13, color: AppTheme.colorTextSecondary),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: AppTheme.colorTextSecondary,
+                ),
               ),
             ],
           )
@@ -357,7 +370,11 @@ class _FailedResult extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.error_outline, size: 48, color: AppTheme.colorAccentRed),
+        const Icon(
+          Icons.error_outline,
+          size: 48,
+          color: AppTheme.colorAccentRed,
+        ),
         const SizedBox(height: 16),
         const Text(
           'Не удалось отправить поездку на сервер',
@@ -369,7 +386,10 @@ class _FailedResult extends StatelessWidget {
           Text(
             row.lastError!,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: AppTheme.colorAccentRed, fontSize: 13),
+            style: const TextStyle(
+              color: AppTheme.colorAccentRed,
+              fontSize: 13,
+            ),
           ),
         ],
         const SizedBox(height: 20),
