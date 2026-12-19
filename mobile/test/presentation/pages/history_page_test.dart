@@ -9,6 +9,7 @@ import 'package:mobile/presentation/widgets/progress_chart_card.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/providers/analytics_provider.dart';
 import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/dashboard_provider.dart';
 import 'package:mobile/providers/sync_provider.dart';
 
 class _FakeAuthNotifier extends AuthNotifier {
@@ -226,6 +227,72 @@ void main() {
       expect(requested, contains(30));
       expect(find.text('за 30 дней'), findsOneWidget);
       expect(find.text('9 поездок'), findsOneWidget);
+    });
+
+    testWidgets('a failing period never borrows the lifetime dashboard total', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            historyProvider.overrideWith(
+              (ref, userId) async => const HistoryLoad(trips: []),
+            ),
+            // The period endpoint is down…
+            analyticsPeriodProvider.overrideWith(
+              (ref, key) async => throw StateError('HTTP 503'),
+            ),
+            progressPointsProvider.overrideWith(
+              (ref, key) async => throw StateError('HTTP 503'),
+            ),
+            // …while the lifetime figure is very much alive.
+            dashboardSnapshotProvider.overrideWith(
+              (ref, userId) async => const DashboardSnapshot(
+                userId: 'test_user',
+                totalSavingsRub: 98765.0,
+                totalTrips: 412,
+              ),
+            ),
+            retryQueuedTripOverride,
+            deleteQueuedTripOverride,
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const HistoryPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Under a 7-day heading the lifetime number would be a lie.
+      expect(find.text('+98 765 ₽'), findsNothing);
+      expect(find.text('+98 765'), findsNothing);
+      expect(find.textContaining('412'), findsNothing);
+      expect(find.text('Всего сбережено · 7 дней'), findsOneWidget);
+      // The card and the trip list both stay honest.
+      expect(find.text('нет данных'), findsWidgets);
+      expect(find.text('Поездок: нет данных'), findsOneWidget);
+      // A failed progress call says so instead of drawing an empty chart.
+      expect(find.text('Не удалось загрузить прогресс'), findsOneWidget);
+    });
+
+    testWidgets('the period figure is shown when the period call succeeds', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          trips: const [],
+          period: const PeriodAnalytics(
+            summary: PeriodSummary(totalTrips: 4, totalSavingsRub: 321.5),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('+321,5 ₽'), findsOneWidget);
+      expect(find.text('4 поездок'), findsOneWidget);
+      expect(find.text('Всего сбережено · 7 дней'), findsOneWidget);
     });
 
     testWidgets('«Повторить отправку» retries exactly that session', (

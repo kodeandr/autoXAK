@@ -1,11 +1,17 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/data/datasources/local/app_database.dart';
+import 'package:mobile/data/datasources/remote/recordings_api.dart';
+import 'package:mobile/data/services/offline_sync_engine.dart';
 import 'package:mobile/domain/models/auth_session.dart';
 import 'package:mobile/presentation/pages/trip_summary_page.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/database_provider.dart';
 import 'package:mobile/providers/recovery_provider.dart';
 import 'package:mobile/providers/sync_provider.dart';
 
@@ -63,6 +69,22 @@ PendingTripRow _row({
   lastError: lastError,
   serverResult: serverResult,
 );
+
+/// An engine with no database, no HTTP and no timers: only its `changes`
+/// stream is exercised, which is exactly the contract the page subscribes to.
+class _FakeSyncEngine extends OfflineSyncEngine {
+  _FakeSyncEngine()
+    : super(
+        db: AppDatabase(customDbPath: ':memory:'),
+        userId: 'owner',
+        token: 'token',
+        apiV2: RecordingsApiV2(Dio()),
+        apiV1: RecordingsApiV1(Dio()),
+      );
+
+  @override
+  Future<void> retryTrip(String sessionId) async {}
+}
 
 Widget _build(PendingTripRow row) {
   return ProviderScope(
@@ -124,10 +146,57 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Выгода сохранена'), findsOneWidget);
+      // No `cost_savings_rub` means no credited benefit: the trip is saved,
+      // but the page must not claim a saving the server never calculated.
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Поездка сохранена'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
       expect(find.text('+0.00 ₽'), findsNothing);
       expect(find.text('0/100'), findsNothing);
       expect(find.text('нет данных'), findsWidgets);
+    });
+
+    testWidgets('RECORDED never shows «Выгода сохранена», even with a number', (
+      tester,
+    ) async {
+      // `RECORDED` = stored on the server, no monetary calculation
+      // (`insufficient_observations`). A stray figure must not promote it.
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"RECORDED",'
+                '"cost_savings_rub":12.5,"distance_km":4.2}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Поездка сохранена'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
+      expect(find.text('+12.50 ₽'), findsNothing);
+      // The trip's own metrics are still the server's own numbers.
+      expect(find.text('4.2 км'), findsOneWidget);
+    });
+
+    testWidgets('PROCESSED with a calculated saving credits it', (tester) async {
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"PROCESSED",'
+                '"cost_savings_rub":31.2}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('+31.20 ₽'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsNothing);
     });
 
     testWidgets('PENDING shows the honest on-device state, never a credit', (
@@ -215,6 +284,110 @@ void main() {
       expect(find.text('Повторить отправку'), findsOneWidget);
       expect(find.text('На главный экран'), findsOneWidget);
       expect(find.text('Выгода сохранена'), findsNothing);
+    });
+
+    testWidgets('a double-tap on «Повторить отправку» starts one retry only', (
+      tester,
+    ) async {
+      final retried = <String>[];
+      final gate = Completer<void>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            localTripProvider('stored-session').overrideWith(
+              (ref) async =>
+                  _row(status: 'FAILED_PERMANENT', lastError: 'HTTP 500'),
+            ),
+            offlineSyncEngineProvider.overrideWith((ref) async => null),
+            retryQueuedTripProvider.overrideWith(
+              (ref) => (self, sessionId) async {
+                retried.add(sessionId);
+                await gate.future;
+              },
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final button = find.byKey(const Key('trip-summary-retry'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pump();
+      // The in-flight send disables the button, so a second tap is a no-op.
+      expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+      await tester.tap(button, warnIfMissed: false);
+      await tester.pump();
+
+      expect(retried, ['stored-session']);
+      gate.complete();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('an engine `changes` event refreshes the page in place', (
+      tester,
+    ) async {
+      // A real engine would open SQLite, whose timers deadlock the widget
+      // test's fake clock. The `changes` contract is what matters here.
+      final engine = _FakeSyncEngine();
+      addTearDown(engine.dispose);
+
+      var synced = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            // No SQLite in a widget test: its timers collide with the fake
+            // clock. The read-back is only a courtesy on top of `changes`.
+            appDatabaseProvider.overrideWith(
+              (ref) async => throw StateError('no database in a widget test'),
+            ),
+            localTripProvider('stored-session').overrideWith((ref) async {
+              return synced
+                  ? _row(
+                      status: 'SYNCED',
+                      serverResult:
+                          '{"session_id":"stored-session",'
+                          '"status":"PROCESSED","cost_savings_rub":7.0}',
+                    )
+                  : _row(status: 'PENDING');
+            }),
+            offlineSyncEngineProvider.overrideWith((ref) async => engine),
+            retryQueuedTripProvider.overrideWith(
+              (ref) => (self, sessionId) async {},
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Поездка сохранена на устройстве — ожидает отправки'),
+        findsOneWidget,
+      );
+
+      // The background drain finishes on its own — nothing on this page
+      // asked for it. Only the engine's `changes` event can refresh the view.
+      synced = true;
+      engine.emitChangeForTest('stored-session');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Поездка сохранена на устройстве — ожидает отправки'),
+        findsNothing,
+      );
+      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('+7.00 ₽'), findsOneWidget);
     });
 
     testWidgets('a missing trip cannot display stale live metrics', (

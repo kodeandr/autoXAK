@@ -9,6 +9,7 @@ import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../datasources/local/app_database.dart';
 import '../datasources/remote/recordings_api.dart';
@@ -60,6 +61,11 @@ class OfflineSyncEngine {
   void _changed(String? sessionId) {
     if (!_disposed) _changes.add(sessionId);
   }
+
+  /// Test hook: announce a state transition without touching a database, so a
+  /// widget test can prove the UI reacts to `changes` alone.
+  @visibleForTesting
+  void emitChangeForTest(String? sessionId) => _changed(sessionId);
 
   bool _authPaused = false;
 

@@ -345,6 +345,127 @@ void main() {
     expect(saved.displacementL, 1.5);
   });
 
+  testWidgets('diesel and an automatic box survive selection and the save', (
+    tester,
+  ) async {
+    await openGarage(tester);
+    await tester.tap(find.text('Вручную'));
+    await tester.pumpAndSettle();
+
+    final nameField = find.widgetWithText(TextField, '1–12 символов');
+    await tester.ensureVisible(nameField);
+    await tester.enterText(nameField, 'Дизель');
+    await tester.pumpAndSettle();
+
+    // Fuel: gasoline is the default, so picking diesel is the real test.
+    final fuelDropdown = find.text('Бензин');
+    await tester.ensureVisible(fuelDropdown);
+    await tester.tap(fuelDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Дизель').last);
+    await tester.pumpAndSettle();
+
+    final transmissionDropdown = find.text('Роботизированная');
+    await tester.ensureVisible(transmissionDropdown);
+    await tester.tap(transmissionDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Механическая').last);
+    await tester.pumpAndSettle();
+
+    // A localized label in `value` fails `options.contains` and snaps the
+    // control back to the first entry. The control's own value is the exact
+    // thing that regressed, so assert on it rather than on painted text.
+    final values = tester
+        .widgetList<DropdownButton<String>>(
+          find.byType(DropdownButton<String>),
+        )
+        .map((dropdown) => dropdown.value)
+        .toList();
+    expect(values, contains('diesel'));
+    expect(values, contains('MT'));
+    expect(values, isNot(contains('gasoline')));
+    expect(values, isNot(contains('DCT')));
+
+    final fuelField = find.widgetWithText(TextField, 'Из паспорта автомобиля');
+    await tester.ensureVisible(fuelField);
+    await tester.enterText(fuelField, '8.7');
+    await tester.pumpAndSettle();
+
+    await tapSave(tester);
+
+    expect(repository.manualSaves, hasLength(1));
+    final saved = repository.manualSaves.single;
+    // The wire codes, never the Russian labels.
+    expect(saved.fuelType, 'diesel');
+    expect(saved.transmission, 'MT');
+    expect(saved.toSynthesizePayload()['fuel_type'], 'diesel');
+    expect(saved.toSynthesizePayload()['transmission'], 'MT');
+  });
+
+  testWidgets('a decimal comma parses on the registry tab', (tester) async {
+    await openGarage(tester);
+
+    // A Russian keyboard types «8,7», which `double.tryParse` rejects.
+    final registryFuel = find.widgetWithText(TextField, 'Из паспорта: 8,5');
+    await tester.ensureVisible(registryFuel);
+    await tester.enterText(registryFuel, '8,7');
+    await tester.pumpAndSettle();
+    await tapSave(tester);
+
+    expect(repository.registrySaves, hasLength(1));
+    expect(repository.registrySaves.single.fuelConsumptionL100Km, 8.7);
+    expect(observer.pops, 1);
+  });
+
+  testWidgets('a decimal comma parses on the manual tab too', (tester) async {
+    await openGarage(tester);
+    await tester.tap(find.text('Вручную'));
+    await tester.pumpAndSettle();
+
+    final nameField = find.widgetWithText(TextField, '1–12 символов');
+    await tester.ensureVisible(nameField);
+    await tester.enterText(nameField, 'Комма');
+    final fuelField = find.widgetWithText(TextField, 'Из паспорта автомобиля');
+    await tester.ensureVisible(fuelField);
+    await tester.enterText(fuelField, '7,9');
+    await tester.pumpAndSettle();
+
+    await tapSave(tester);
+
+    expect(repository.manualSaves, hasLength(1));
+    expect(repository.manualSaves.single.fuelConsumptionL100Km, 7.9);
+  });
+
+  testWidgets('invalid registry input is an error, not a passport fallback', (
+    tester,
+  ) async {
+    await openGarage(tester);
+
+    final registryFuel = find.widgetWithText(TextField, 'Из паспорта: 8,5');
+    await tester.ensureVisible(registryFuel);
+    await tester.enterText(registryFuel, '999');
+    await tester.pumpAndSettle();
+    await tapSave(tester);
+
+    // Nothing was saved and the user is told why — no silent 8,5 swap.
+    expect(repository.registrySaves, isEmpty);
+    expect(observer.pops, 0);
+    expect(
+      find.textContaining('Расход: укажите число от 0 до 100'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an empty registry field still uses the passport rate', (
+    tester,
+  ) async {
+    await openGarage(tester);
+    await tapSave(tester);
+
+    expect(repository.registrySaves, hasLength(1));
+    expect(repository.registrySaves.single.fuelConsumptionL100Km, 8.5);
+  });
+
   testWidgets('partial failure keeps the page open with a Russian error', (
     tester,
   ) async {

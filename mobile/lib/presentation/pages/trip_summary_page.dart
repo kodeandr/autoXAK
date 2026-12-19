@@ -1,12 +1,14 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/datasources/local/app_database.dart';
+import '../../data/services/offline_sync_engine.dart';
 import '../../domain/models/trip_result.dart';
 import '../../providers/analytics_provider.dart';
 import '../../providers/auth_provider.dart';
-import '../../providers/dashboard_provider.dart';
 import '../../providers/recovery_provider.dart';
 import '../../providers/sync_provider.dart';
 import '../widgets/theme.dart';
@@ -27,6 +29,37 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
   /// rebuild never starts a second drain.
   bool _attempted = false;
   bool _syncing = false;
+
+  /// The engine whose `changes` stream this page is listening to (P2-3).
+  OfflineSyncEngine? _boundEngine;
+  StreamSubscription<String?>? _changesSub;
+
+  @override
+  void initState() {
+    super.initState();
+    // Background sync finishes on its own schedule. Without this subscription
+    // the page keeps showing «ожидает отправки» until the user leaves and
+    // comes back, because nothing tells it the row changed.
+    ref.listenManual(offlineSyncEngineProvider, (previous, next) {
+      _bindEngine(next.value);
+    }, fireImmediately: true);
+  }
+
+  @override
+  void dispose() {
+    _changesSub?.cancel();
+    super.dispose();
+  }
+
+  void _bindEngine(OfflineSyncEngine? engine) {
+    if (identical(engine, _boundEngine)) return;
+    _boundEngine = engine;
+    _changesSub?.cancel();
+    _changesSub = engine?.changes.listen((sessionId) {
+      if (!mounted) return;
+      refreshAfterSyncChange(ref, sessionId);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +111,11 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
                 return _SyncedResult(result: result, fallback: row);
               }
               if (row.status == 'FAILED_PERMANENT') {
-                return _FailedResult(row: row);
+                return _FailedResult(
+                  row: row,
+                  syncing: _syncing,
+                  onRetry: () => _manualRetry(id),
+                );
               }
               return _PendingResult(
                 row: row,
@@ -98,6 +135,7 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
   }
 
   Future<void> _autoSync(String sessionId) async {
+    if (_syncing) return;
     setState(() => _syncing = true);
     try {
       await attemptSyncForTrip(ref, sessionId);
@@ -106,27 +144,23 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
     }
   }
 
+  /// Every send path on this page goes through the targeted retry, and the
+  /// `_syncing` flag keeps a double-tap from starting two drains.
   Future<void> _manualRetry(String sessionId) async {
+    if (_syncing) return;
     setState(() => _syncing = true);
     try {
-      await retryQueuedTrip(ref, sessionId);
+      await ref.read(retryQueuedTripProvider)(ref, sessionId);
       ref.invalidate(localTripProvider(sessionId));
-      _refreshDashboard();
+      refreshAfterSyncChange(ref, sessionId);
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
   }
 
-  void _refreshDashboard() {
-    final userId = ref.read(authProvider).asData?.value?.userId;
-    if (userId == null) return;
-    ref.invalidate(dashboardSnapshotProvider(userId));
-    ref.invalidate(dashboardProvider(userId));
-    ref.invalidate(historyProvider);
-  }
-
   void _goHome() {
-    _refreshDashboard();
+    final userId = ref.read(authProvider).asData?.value?.userId;
+    if (userId != null) refreshAfterSyncChange(ref, widget.sessionId, userId);
     context.go('/');
   }
 }
@@ -145,28 +179,46 @@ class _SyncedResult extends StatelessWidget {
     final duration = data.durationSeconds ??
         (fallback.endedAtMs - fallback.startedAtMs) / 1000;
 
+    // Two different promises live on this screen: the trip reaching the
+    // server, and money actually being credited for it. `RECORDED` — and any
+    // payload without a calculated saving (`insufficient_observations`) —
+    // is the first without the second, and must never say «Выгода сохранена».
+    final savings = data.costSavingsRub;
+    final credited = data.status != 'RECORDED' && savings != null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(Icons.check_circle_outline, size: 44, color: AppTheme.colorAccentGreen),
+        Icon(
+          credited ? Icons.check_circle_outline : Icons.cloud_done_outlined,
+          size: 44,
+          color: credited
+              ? AppTheme.colorAccentGreen
+              : AppTheme.colorAccentYellow,
+        ),
         const SizedBox(height: 10),
-        const Text(
-          'Выгода сохранена',
+        Text(
+          credited ? 'Выгода сохранена' : 'Поездка сохранена',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 6),
-        const Text(
-          'Сэкономлено на топливе относительно лихача',
+        Text(
+          credited
+              ? 'Сэкономлено на топливе относительно лихача'
+              : 'Недостаточно данных для расчёта',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12.5, color: AppTheme.colorTextSecondary),
+          style: const TextStyle(
+            fontSize: 12.5,
+            color: AppTheme.colorTextSecondary,
+          ),
         ),
         const SizedBox(height: 20),
         Text(
-          data.costSavingsRub == null
-              ? kNoData
-              : '${data.costSavingsRub! >= 0 ? '+' : ''}'
-                    '${data.costSavingsRub!.toStringAsFixed(2)} ₽',
+          credited
+              ? '${savings >= 0 ? '+' : ''}'
+                    '${savings.toStringAsFixed(2)} ₽'
+              : kNoData,
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontSize: 44,
@@ -293,12 +345,15 @@ class _PendingResult extends StatelessWidget {
 
 // ── failed permanently: the engine's Russian reason ────────────────
 
-class _FailedResult extends ConsumerWidget {
+class _FailedResult extends StatelessWidget {
   final PendingTripRow row;
-  const _FailedResult({required this.row});
+  final bool syncing;
+  final VoidCallback? onRetry;
+
+  const _FailedResult({required this.row, required this.syncing, this.onRetry});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -326,11 +381,16 @@ class _FailedResult extends ConsumerWidget {
         const SizedBox(height: 20),
         OutlinedButton(
           key: const Key('trip-summary-retry'),
-          onPressed: () async {
-            await retryQueuedTrip(ref, row.sessionId);
-            ref.invalidate(localTripProvider(row.sessionId));
-          },
-          child: const Text('Повторить отправку'),
+          // `null` while a send is in flight: the guard the page state holds
+          // makes a second drain impossible even from a fast double-tap.
+          onPressed: syncing ? null : onRetry,
+          child: syncing
+              ? const SizedBox(
+                  height: 16,
+                  width: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Повторить отправку'),
         ),
         const SizedBox(height: 10),
         SelectableText(

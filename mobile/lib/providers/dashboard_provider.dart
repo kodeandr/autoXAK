@@ -29,7 +29,9 @@ class DashboardRepository {
     final payload = await api.getProgress(
       userId,
       days: days,
-      utcOffsetMinutes: -DateTime.now().timeZoneOffset.inMinutes,
+      // `timeZoneOffset` is already east-positive (Moscow = +180), which is
+      // exactly what the server's `[-720, +840]` window expects.
+      utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
     );
     return ProgressSnapshot.fromJson(payload);
   }

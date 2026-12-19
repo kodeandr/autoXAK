@@ -141,7 +141,10 @@ class HistoryRepository {
     final payload = await api.getProgress(
       userId,
       days: days,
-      utcOffsetMinutes: -DateTime.now().timeZoneOffset.inMinutes,
+      // East-positive, as the server expects: Moscow must send +180, and
+      // UTC+13 (+780) has to stay inside `[-720, +840]` instead of becoming
+      // -780 and getting a 422.
+      utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
     );
     return ProgressSnapshot.fromJson(payload);
   }

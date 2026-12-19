@@ -1,7 +1,96 @@
 # Mobile Continuation Log
 
-> This file started as the Milestone 2 resolution log. The Stage A–D history
+> This file started as the Milestone 2 resolution log. The Stage A–E history
 > below is appended newest-last; start from the last section for current state.
+> **Current state: Stages E1 + E2 complete — ready for the final Astra re-audit
+> and the field test.**
+
+## Stage E2 — Red Team UI / Timezone / Garage P2 Fixes
+
+**Branch:** `feat/mobile-app` (on top of the Stage E1 commit `f1642fe`)  
+**Scope:** only files under `mobile/` — `app/`, `static/` and `data/` untouched.
+
+### 1. P2-2 — Honest `RECORDED` status on the trip summary
+
+`TripResult` now parses the server's own `status`, and `TripSummaryPage` keeps
+two promises apart: **the trip reached the server** and **money was credited**.
+
+- `RECORDED` (or any payload without `cost_savings_rub`, e.g.
+  `insufficient_observations`) renders «Поездка сохранена» +
+  «Недостаточно данных для расчёта». It never says «Выгода сохранена» and never
+  promotes a stray figure.
+- `PROCESSED` with a calculated saving renders «Выгода сохранена» + the amount.
+- Both send buttons (`PENDING` «Отправить сейчас» and `FAILED_PERMANENT`
+  «Повторить отправку») go through the targeted `retryQueuedTrip` and share one
+  `_syncing` guard: a double-tap cannot start two drains, and the button
+  disables while a send is in flight.
+
+### 2. P2-3 — Live UI invalidation after a background sync
+
+The engine's `changes` stream (Stage E1) is now actually consumed:
+
+- `refreshAfterSyncChange(ref, sessionId, [userId])` invalidates the queue
+  (count / list / status label), `localTripProvider(sessionId)`, history,
+  `analyticsPeriodProvider`, `progressPointsProvider` and both dashboard
+  providers.
+- `main.dart` subscribes app-wide, re-binding whenever the owner-scoped engine
+  is swapped on login/logout. A drain the user never started (connectivity
+  regained, retry timer) now refreshes the screens.
+- `TripSummaryPage` subscribes too, so a trip credited in the background leaves
+  the «ожидает отправки» state in place instead of after a manual rebuild.
+- `attemptSyncForTrip` no longer fails the screen if the post-attempt read-back
+  throws: the engine's own `changes` event is the source of truth.
+
+### 3. P2-5 — UTC offset sign
+
+`DateTime.timeZoneOffset` is already east-positive. The leading minus in
+`dashboard_provider.dart` and `analytics_provider.dart` turned Moscow into
+`-180` and UTC+13 into `-780`, outside the server's `[-720, +840]` window —
+i.e. an HTTP 422 instead of a progress payload. Removed in both.
+
+### 4. P2-6 — No lifetime fallback under a 7/30-day heading
+
+`HistoryPage`'s summary card is now scoped strictly to the selected window:
+period savings, trip count and distance come only from `/analytics/period`.
+When that call fails the card reads «нет данных» rather than borrowing
+`dashboard.totalSavingsRub` (which would present a lifetime figure under a
+7-day heading). A failed `/progress` call now passes
+`ProgressSnapshot(days: _timePeriod)` instead of a hardcoded `7`, so the chart's
+error state names the window the user actually selected.
+
+### 5. P2-7 — Garage dropdown codes and the Russian decimal comma
+
+- The fuel / transmission / drivetrain / body-type dropdowns now carry the raw
+  wire codes (`diesel`, `MT`, …) as their `value`. Passing a localized label
+  failed `options.contains(value)` and `safeValue` silently snapped the control
+  back to the first entry, so a chosen diesel or gearbox was lost.
+- Both fuel fields normalize `,` → `.` before parsing: `8,7` from a Russian iOS
+  keyboard saves as `8.7`.
+- On the registry tab the passport rate is used **only when the field is
+  empty**. A non-empty but invalid or out-of-range value (e.g. `999`) now shows
+  «Расход: укажите число от 0 до 100 л/100 км (например, 8,7).» instead of
+  silently substituting the passport figure. Same message on the manual tab.
+
+### 6. Verification
+
+- `flutter analyze --fatal-infos` → **No issues found!**
+- `flutter test` → **all tests passed (246)**, up from 227. New coverage:
+  `RECORDED` never says «Выгода сохранена», the double-tap retry guard, a
+  `changes` event refreshing the page in place, `refreshAfterSyncChange`
+  invalidation, `+180`-style east-positive offsets on the wire for both
+  providers, no lifetime fallback on `HistoryPage`, and the garage
+  diesel/transmission selection plus `8,7` parsing on both tabs.
+- `flutter build apk --dart-define=FLAVOR=prod --debug` → built successfully.
+
+### Post-Demo-Day backend follow-ups (out of `mobile/` scope)
+
+1. **`https://autoxak.ru/privacy` still 404s** — carried over from Stage D.
+2. **`app/main.py:1053–1054`** uses the *upload* timestamp instead of the v2
+   trip's `started_at_ms` when attributing a long offline trip to a day. A trip
+   recorded offline and uploaded days later is credited to the wrong period.
+   Needs a backend change; the client half (honest period figures) is done here.
+
+---
 
 ## Stage D — Release Polish (final stage before field testing)
 

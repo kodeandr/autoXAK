@@ -446,7 +446,10 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         const SizedBox(height: 16),
         _DropdownField<String>(
           label: 'Тип кузова',
-          value: _labelOf(kBodyTypes, _bodyType),
+          // The value is always the wire code: a localized label here would
+          // never match `options` and `safeValue` would silently reset the
+          // selection to the first entry.
+          value: _bodyType,
           options: [for (final item in kBodyTypes) item.value],
           optionLabel: (value) => _labelOf(kBodyTypes, value),
           onChanged: (value) => setState(() => _bodyType = value),
@@ -470,7 +473,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         const SizedBox(height: 16),
         _DropdownField<String>(
           label: 'Привод',
-          value: _labelOf(kDrivetrains, _drivetrain),
+          value: _drivetrain,
           options: [for (final item in kDrivetrains) item.value],
           optionLabel: (value) => _labelOf(kDrivetrains, value),
           onChanged: (value) => setState(() => _drivetrain = value),
@@ -478,7 +481,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         const SizedBox(height: 16),
         _DropdownField<String>(
           label: 'Коробка передач',
-          value: _labelOf(kTransmissions, _transmission),
+          value: _transmission,
           options: [for (final item in kTransmissions) item.value],
           optionLabel: (value) => _labelOf(kTransmissions, value),
           onChanged: (value) => setState(() => _transmission = value),
@@ -486,7 +489,7 @@ class _GaragePageState extends ConsumerState<GaragePage> {
         const SizedBox(height: 16),
         _DropdownField<String>(
           label: 'Топливо',
-          value: _labelOf(kFuelTypes, _fuelType),
+          value: _fuelType,
           options: [for (final item in kFuelTypes) item.value],
           optionLabel: (value) => _labelOf(kFuelTypes, value),
           onChanged: (value) => setState(() => _fuelType = value),
@@ -505,6 +508,18 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     for (final option in options) {
       if (option.value == value) return option.label;
     }
+    return value;
+  }
+
+  /// Parse the fuel field the way a Russian keyboard types it.
+  ///
+  /// iOS (and most Russian Android layouts) produce `8,7` for the decimal
+  /// separator, which `double.tryParse` rejects. `null` means the input is not
+  /// a usable rate — the caller turns that into a visible error.
+  static double? _parseFuel(String raw) {
+    final value = double.tryParse(raw.trim().replaceAll(',', '.'));
+    if (value == null || value.isNaN || value.isInfinite) return null;
+    if (value <= 0 || value > 100) return null;
     return value;
   }
 
@@ -533,12 +548,23 @@ class _GaragePageState extends ConsumerState<GaragePage> {
           ? 'Каталог пуст. Добавьте автомобиль вручную.'
           : 'Выберите марку и модель автомобиля из списка.';
     }
-    // Same fallback as the web form: a typed value wins, the passport rate
-    // otherwise. An explicit 0 or junk is a user error, not a default.
-    final typed = double.tryParse(_registryFuelController.text.trim());
-    final fuel = typed ?? trim.baseCityFuelRateL100km;
-    if (fuel == null) {
-      return 'Укажите городской расход больше 0 и до 100 л/100 км.';
+    // The passport rate is a default only while the field is untouched. Once
+    // the user typed something, junk or an out-of-range value is their error
+    // to see — silently swapping in the passport figure would hide it.
+    final raw = _registryFuelController.text.trim();
+    final double fuel;
+    if (raw.isEmpty) {
+      final passport = trim.baseCityFuelRateL100km;
+      if (passport == null) {
+        return 'Укажите городской расход больше 0 и до 100 л/100 км.';
+      }
+      fuel = passport;
+    } else {
+      final typed = _parseFuel(raw);
+      if (typed == null) {
+        return 'Расход: укажите число от 0 до 100 л/100 км (например, 8,7).';
+      }
+      fuel = typed;
     }
 
     return _persist(
@@ -565,9 +591,9 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     if (name.isEmpty || name.runes.length > 12) {
       return 'Название: от 1 до 12 символов';
     }
-    final fuel = double.tryParse(_manualFuelController.text.trim());
+    final fuel = _parseFuel(_manualFuelController.text);
     if (fuel == null) {
-      return 'Укажите городской расход больше 0 и до 100 л/100 км.';
+      return 'Расход: укажите число от 0 до 100 л/100 км (например, 8,7).';
     }
 
     return _persist(

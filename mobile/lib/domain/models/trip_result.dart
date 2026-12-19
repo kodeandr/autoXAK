@@ -17,11 +17,17 @@ class TripResult {
   final double? fuelSavedRub;
   final double? rangeBonusKm;
 
+  /// The server's own session status: `PROCESSED` (savings calculated and
+  /// credited) or `RECORDED` (trip stored, no monetary result — e.g.
+  /// `insufficient_observations`). `null` when the payload omitted it.
+  final String? status;
+
   /// `true` = offline queued, not yet synced.
   final bool isPending;
 
   const TripResult({
     required this.sessionId,
+    this.status,
     this.costSavingsRub,
     this.distanceKm,
     this.durationSeconds,
@@ -39,6 +45,7 @@ class TripResult {
   factory TripResult.fromJson(Map<String, dynamic> json) {
     return TripResult(
       sessionId: json['session_id'] is String ? json['session_id'] as String : '',
+      status: json['status'] is String ? json['status'] as String : null,
       costSavingsRub: _double(json['cost_savings_rub']),
       distanceKm: _double(json['distance_km']),
       durationSeconds: _double(json['duration_seconds']),
@@ -56,6 +63,7 @@ class TripResult {
   TripResult copyWith({bool? isPending}) {
     return TripResult(
       sessionId: sessionId,
+      status: status,
       costSavingsRub: costSavingsRub,
       distanceKm: distanceKm,
       durationSeconds: durationSeconds,

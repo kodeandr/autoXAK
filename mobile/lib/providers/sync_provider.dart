@@ -9,6 +9,7 @@ import '../env.dart';
 
 import '../data/datasources/local/app_database.dart';
 import '../data/services/offline_sync_engine.dart';
+import '../domain/models/auth_session.dart';
 import '../data/datasources/remote/recordings_api.dart';
 import '../providers/dashboard_provider.dart';
 import 'analytics_provider.dart';
@@ -73,6 +74,32 @@ void refreshSyncQueueRef(dynamic ref) {
   ref.invalidate(syncQueueCountProvider);
   ref.invalidate(syncQueueProvider);
   ref.invalidate(syncStatusLabelProvider);
+}
+
+/// Refresh everything one SQLite state transition can have made stale.
+///
+/// The engine emits this for every chunk acknowledgement, retry re-arm, status
+/// change and successful submission — including drains the user never started
+/// (connectivity regained, retry timer). Accepts both `Ref` and `WidgetRef`.
+void refreshAfterSyncChange(
+  dynamic ref,
+  String? sessionId, [
+  String? userId,
+]) {
+  refreshSyncQueueRef(ref);
+  if (sessionId != null) ref.invalidate(localTripProvider(sessionId));
+  ref.invalidate(historyProvider);
+  ref.invalidate(analyticsPeriodProvider);
+  ref.invalidate(progressPointsProvider);
+  // `ref` is `dynamic` here (Ref and WidgetRef both call this), and `asData`
+  // is an extension — it cannot be dispatched dynamically, so read the typed
+  // `AsyncValue` first.
+  final owner =
+      userId ??
+      (ref.read(authProvider) as AsyncValue<AuthSession?>).value?.userId;
+  if (owner == null) return;
+  ref.invalidate(dashboardSnapshotProvider(owner));
+  ref.invalidate(dashboardProvider(owner));
 }
 
 /// Offline sync queue count — the number of not-yet-synced trips (HUD badge)
@@ -190,12 +217,20 @@ Future<bool> attemptSyncForTrip(WidgetRef ref, String sessionId) async {
   }
   refreshSyncQueueRef(ref);
   ref.invalidate(localTripProvider(sessionId));
-  final db = await ref.read(appDatabaseProvider.future);
   final userId = ref.read(authProvider).asData?.value?.userId;
-  final row = userId == null
-      ? null
-      : await db.getPendingTrip(sessionId, userId: userId);
-  final synced = row?.status == 'SYNCED';
+  // Reading the row back is a courtesy, not a requirement: the engine already
+  // emitted its own change, and a storage hiccup here must not surface as a
+  // failed screen on top of an attempt that may well have succeeded.
+  String? status;
+  try {
+    final db = await ref.read(appDatabaseProvider.future);
+    status = userId == null
+        ? null
+        : (await db.getPendingTrip(sessionId, userId: userId))?.status;
+  } catch (_) {
+    status = null;
+  }
+  final synced = status == 'SYNCED';
   if (synced && userId != null) {
     ref.invalidate(historyProvider);
     ref.invalidate(dashboardSnapshotProvider(userId));

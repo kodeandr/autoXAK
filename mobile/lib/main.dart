@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'env.dart';
+import 'data/services/offline_sync_engine.dart';
 import 'presentation/widgets/theme.dart';
 import 'presentation/routes/app_router.dart';
 import 'providers/auth_provider.dart';
@@ -33,6 +36,9 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
   final _refresh = _RouterRefresh();
   late final ProviderSubscription<AsyncValue<AuthSession?>> _authSubscription;
   late final ProviderSubscription<bool> _reauthSubscription;
+  late final ProviderSubscription<AsyncValue<OfflineSyncEngine?>>
+  _engineSubscription;
+  StreamSubscription<String?>? _syncChanges;
 
   @override
   void initState() {
@@ -48,6 +54,13 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
       reauthRequiredProvider,
       (_, _) => _refresh.refresh(),
     );
+    // App-wide: a background drain (connectivity regained, retry timer) must
+    // refresh the screens even when the user never opened a trip page.
+    _engineSubscription = _container.listen(
+      offlineSyncEngineProvider,
+      (_, next) => _bindSyncChanges(next.value),
+      fireImmediately: true,
+    );
     _router = createAppRouter(
       readAuthState: () => _container.read(authProvider),
       readReauthRequired: () => _container.read(reauthRequiredProvider),
@@ -55,11 +68,22 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
     );
   }
 
+  /// Follow the owner-scoped engine: a login / logout swaps it, and each new
+  /// instance gets exactly one listener on its `changes` stream.
+  void _bindSyncChanges(OfflineSyncEngine? engine) {
+    _syncChanges?.cancel();
+    _syncChanges = engine?.changes.listen((sessionId) {
+      refreshAfterSyncChange(_container, sessionId);
+    });
+  }
+
   @override
   void dispose() {
     _router.dispose();
     _authSubscription.close();
     _reauthSubscription.close();
+    _engineSubscription.close();
+    _syncChanges?.cancel();
     _refresh.dispose();
     super.dispose();
   }

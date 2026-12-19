@@ -88,7 +88,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            _buildSavingsCard(userId, load, period.asData?.value),
+            _buildSavingsCard(period.asData?.value),
             const SizedBox(height: 16),
             _buildTimePeriodToggle(userId),
             const SizedBox(height: 16),
@@ -99,7 +99,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
               snapshot: progress.hasValue
                   ? progress.requireValue
                   : progress.hasError
-                  ? const ProgressSnapshot(days: 7)
+                  ? ProgressSnapshot(days: _timePeriod)
                   : null,
               failed: progress.hasError,
             ),
@@ -120,19 +120,13 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
 
   // ── period summary ────────────────────────────────────────────
 
-  Widget _buildSavingsCard(
-    String userId,
-    HistoryLoad load,
-    PeriodAnalytics? period,
-  ) {
-    final dashboard = ref.watch(dashboardSnapshotProvider(userId)).asData?.value;
-    // Period first (it is scoped to the selected toggle), then the lifetime
-    // dashboard figure. Neither is a zero substitute for a missing value.
-    final savings =
-        period?.summary.totalSavingsRub ?? dashboard?.totalSavingsRub;
-    final trips =
-        period?.summary.totalTrips ??
-        (load.serverAvailable ? load.trips.where((t) => t.isSynced).length : null);
+  Widget _buildSavingsCard(PeriodAnalytics? period) {
+    // Scoped strictly to the selected 7/30-day window. The lifetime
+    // `dashboard.totalSavingsRub` must never stand in here: under a
+    // «Всего сбережено · 7 дней» heading it would claim a period figure the
+    // server never produced. An unavailable period renders «нет данных».
+    final savings = period?.summary.totalSavingsRub;
+    final trips = period?.summary.totalTrips;
     final distance = period?.summary.totalDistanceKm;
 
     return Container(
