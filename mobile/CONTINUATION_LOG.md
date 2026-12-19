@@ -1,4 +1,73 @@
-# Milestone 2 Continuation — Resolution Log
+# Mobile Continuation Log
+
+> This file started as the Milestone 2 resolution log. The Stage A–D history
+> below is appended newest-last; start from the last section for current state.
+
+## Stage D — Release Polish (final stage before field testing)
+
+**Branch:** `feat/mobile-app` (on top of `feecaee`)  
+**Scope:** only files under `mobile/` — `app/`, `static/` and `data/` untouched.
+
+### 1. Security & 152-ФЗ (logs and privacy)
+
+- **Audit result:** no GPS coordinates or auth tokens were ever written to logs.
+  Every Kotlin `Log.d/i/w/e` call in `SensorCollector.kt` and
+  `RecordingForegroundService.kt` carries lifecycle state only ("Starting sensor
+  collection at 50 Hz (IMU) + 1 Hz GPS", buffer sizes, provider names). Swift
+  (`AppDelegate`, `SceneDelegate`, `SensorStreamManager`) emits no `print`/`NSLog`.
+- **Dart:** the four raw `print()` calls in `infrastructure/native/sensor_bridge.dart`
+  became `_logError()`, which is gated by `kDebugMode` and prints only the error
+  *runtime type* via `debugPrint` — never the payload.
+- **Lint:** `avoid_print` restored to `true` in `analysis_options.yaml`; a raw
+  `print()` now fails `flutter analyze --fatal-infos`.
+- **Privacy link:** `lib/presentation/widgets/privacy_policy_link.dart` opens
+  **https://autoxak.ru/privacy** in the external browser (no in-app webview, so
+  the app cannot observe or log the user's navigation). Shown on the welcome
+  screen, under the login/registration form, and in the garage.
+
+### 2. Branding (`autoXAK`)
+
+- `android:label` → `autoXAK` in `AndroidManifest.xml`.
+- `CFBundleDisplayName` / `CFBundleName` → `autoXAK` in `ios/Runner/Info.plist`.
+- `pubspec.yaml` description no longer says "A new Flutter project.".
+- **Launcher icons** were Flutter's default blue placeholders on both platforms.
+  Regenerated from `static/icon-512.png`:
+  - Android legacy `mipmap-{mdpi..xxxhdpi}/ic_launcher.png` (48–192 px),
+  - Android adaptive `mipmap-anydpi-v26/ic_launcher.xml` + per-density
+    `ic_launcher_background.png` (flat brand `#05070C`) and a transparent
+    `ic_launcher_foreground.png` with the mark inside the 66 dp safe zone,
+  - iOS `AppIcon.appiconset` — every size in `Contents.json`, flattened to RGB
+    because App Store icons must be opaque.
+
+### 3. Dead code & docs
+
+- Removed `createAuthenticatedDioClient` (fixed-token client, zero callers) and
+  its now-unused `env.dart` import.
+- Deleted four never-imported model files: `domain/models/analytics.dart`,
+  `analytics_data.dart`, `vehicle.dart`, `active_trip_state.dart` (342 lines).
+  The live equivalents are `analytics_dto.dart`, `history_data.dart`,
+  `dashboard_snapshot.dart` and `vehicle_catalog.dart`.
+- `README.md`: sampling rates stated once as **50 Hz motion + 1 Hz GPS**; the
+  phantom `NSCalendarsUsageDescription` and the "body sensor / calendar" wording
+  removed; the Android permission list now mirrors `AndroidManifest.xml`; the
+  project tree rewritten against the real files; test count corrected to 213;
+  new "Privacy & Release Log Hygiene (152-ФЗ)" section.
+- `url_launcher` added for the external-browser policy link.
+
+### 4. Verification
+
+- `flutter analyze --fatal-infos` → **No issues found!**
+- `flutter test` → **all tests passed** (213 baseline + 1 new privacy-link test).
+
+### Known follow-up (outside the `mobile/` scope)
+
+`https://autoxak.ru/privacy` is **not served yet**: the backend only exposes
+`/`, `/login`, `/history`, `/setup`, `/static/*` and has no privacy page in
+`static/`. The app links to the agreed URL, but a 404 is served until the
+policy page is added to the backend. `app/` was out of scope for this stage.
+
+---
+
 
 **Session Date:** Continuation of initial Milestone 2 work  
 **Initial State:** Code complete but build_runner crashed on Windows Cyrillic paths  

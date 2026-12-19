@@ -1,5 +1,5 @@
 name: mobile
-description: "A new Flutter project."
+description: "autoXAK — cockpit telemetry & fuel-saving assistant for Android and iOS."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -48,6 +48,7 @@ dependencies:
   connectivity_plus: ^6.1.1
   permission_handler: ^13.0.2
   crypto: ^3.0.3
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:

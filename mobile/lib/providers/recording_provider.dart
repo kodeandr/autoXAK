@@ -64,7 +64,8 @@ class PlatformRecordingWakeLock implements RecordingWakeLock {
     } on MissingPluginException {
       // Unsupported desktop/test targets must still be able to record.
     } on PlatformException catch (error) {
-      debugPrint('Wakelock unavailable: $error');
+      // Debug-only and type-only: never echo the plugin payload.
+      if (kDebugMode) debugPrint('Wakelock unavailable: ${error.runtimeType}');
     }
   }
 }
@@ -417,7 +418,10 @@ class RecordingSessionController extends Notifier<RecordingState> {
       // (non-blocking; the engine keeps the queue if the network is down).
       unawaited(
         syncAfterTripCommit(ref).catchError((Object error) {
-          debugPrint('Immediate sync skipped: $error');
+          // Type only — a DioException may carry request URLs and headers.
+          if (kDebugMode) {
+            debugPrint('Immediate sync skipped: ${error.runtimeType}');
+          }
         }),
       );
       return id;

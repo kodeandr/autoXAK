@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../widgets/privacy_policy_link.dart';
 import '../widgets/theme.dart';
 import '../../domain/models/auth_exception.dart';
 import '../../providers/auth_provider.dart';
@@ -217,6 +218,8 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                     child: Text('Регистрация'),
                   ),
                 ),
+                SizedBox(height: 24),
+                const PrivacyPolicyLink(showFootnote: true),
               ],
             ),
           ),
@@ -286,6 +289,8 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                     : Text(isRegister ? 'Зарегистрироваться' : 'Войти'),
               ),
             ),
+            SizedBox(height: 16),
+            const PrivacyPolicyLink(showFootnote: true),
           ],
         ),
       ),

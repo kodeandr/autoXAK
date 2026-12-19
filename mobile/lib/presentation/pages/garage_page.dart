@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../domain/models/vehicle_catalog.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/vehicle_provider.dart';
+import '../widgets/privacy_policy_link.dart';
 import '../widgets/theme.dart';
 import 'dashboard_page.dart' show formatDecimal, kNoData;
 
@@ -154,6 +155,8 @@ class _GaragePageState extends ConsumerState<GaragePage> {
                       child: const Text('Отмена'),
                     ),
                   ),
+                  const SizedBox(height: 24),
+                  const Center(child: PrivacyPolicyLink()),
                 ],
               ),
             ),

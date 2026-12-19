@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
-import '../../../env.dart';
 
 /// Loads the active Bearer token right before every request.
 typedef AuthTokenLoader = Future<String?> Function();
@@ -76,15 +75,4 @@ class DioClientFactory {
 
     return dio;
   }
-}
-
-/// Create a client that always sends a fixed token.
-///
-/// Prefer [DioClientFactory.create] with a dynamic loader for anything that
-/// outlives a single request.
-Dio createAuthenticatedDioClient(String? authToken) {
-  return DioClientFactory.create(
-    baseUrl: AppEnvironment.backendUrl,
-    loadAuthToken: () async => authToken,
-  );
 }

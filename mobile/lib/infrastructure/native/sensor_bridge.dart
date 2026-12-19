@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../../domain/models/sensor_reading.dart';
@@ -11,6 +12,13 @@ import '../../domain/models/sensor_reading.dart';
 class SensorBridge {
   static const methodChannel = MethodChannel('com.autoxak.mobile/sensors');
   static const eventChannel = EventChannel('com.autoxak.mobile/sensor_events');
+
+  /// Debug-only diagnostics. Never logs coordinates, tokens or raw payloads.
+  static void _logError(String message, Object error) {
+    if (kDebugMode) {
+      debugPrint('$message: ${error.runtimeType}');
+    }
+  }
 
   late Stream<dynamic> _eventStream;
   StreamSubscription<dynamic>? _subscription;
@@ -23,7 +31,7 @@ class SensorBridge {
         'sessionId': sessionId,
       });
     } catch (e) {
-      print('Error starting recording: $e');
+      _logError('Error starting recording', e);
       rethrow;
     }
   }
@@ -33,7 +41,7 @@ class SensorBridge {
     try {
       await methodChannel.invokeMethod('stopRecording');
     } catch (e) {
-      print('Error stopping recording: $e');
+      _logError('Error stopping recording', e);
       rethrow;
     }
   }
@@ -44,7 +52,7 @@ class SensorBridge {
       final result = await methodChannel.invokeMethod('getStatus');
       return Map<String, dynamic>.from(result);
     } catch (e) {
-      print('Error getting status: $e');
+      _logError('Error getting status', e);
       rethrow;
     }
   }
@@ -57,7 +65,7 @@ class SensorBridge {
       );
       return result as bool;
     } catch (e) {
-      print('Error checking battery optimization: $e');
+      _logError('Error checking battery optimization', e);
       return false;
     }
   }
