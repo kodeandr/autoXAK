@@ -10,6 +10,13 @@ const staticDir = path.resolve(__dirname, '../../static');
 const sessionSource = fs.readFileSync(path.join(staticDir, 'session.js'), 'utf8');
 const loginSource = fs.readFileSync(path.join(staticDir, 'login.html'), 'utf8');
 const indexSource = fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
+// index.html keeps the markup; the behaviour lives in the static/js/ modules.
+const moduleSource = name => fs.readFileSync(path.join(staticDir, 'js', name), 'utf8');
+const dashboardSource = moduleSource('dashboard.js');
+const indexScript = fs.readdirSync(path.join(staticDir, 'js'))
+    .filter(name => name.endsWith('.js'))
+    .map(moduleSource)
+    .join(String.fromCharCode(10));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function token(userId) {
@@ -149,7 +156,7 @@ test('guest and register privacy notices are informational, not blocking consent
     assert.match(indexSource, /299 ₽\/мес\./);
     assert.match(indexSource, /2 490 ₽\/год/);
     assert.doesNotMatch(indexSource, /199\s*₽/);
-    assert.match(indexSource, /Расчётная разница затрат на топливо/);
+    assert.match(indexSource + indexScript, /Расчётная разница затрат на топливо/);
 });
 
 test('stale status cannot expose sharing or reopen an offer on another or closed summary', async () => {
@@ -165,10 +172,10 @@ test('stale status cannot expose sharing or reopen an offer on another or closed
     };
     context.window = context;
     vm.createContext(context);
-    const start = indexSource.indexOf('    let finishedResult=null');
-    const end = indexSource.indexOf('    async function finishActiveTrip', start);
+    const start = dashboardSource.indexOf('let finishedResult=null');
+    const end = dashboardSource.indexOf('// ==================== Offline history detail');
     assert.ok(start > 0 && end > start);
-    vm.runInContext(indexSource.slice(start, end), context, {filename: 'summary-inline.js'});
+    vm.runInContext(dashboardSource.slice(start, end), context, {filename: 'summary-inline.js'});
     const result = {session_id: 'trip_online', cost_savings_rub: 12};
     context.showTripSummary(result, {user_id: 'guest_test'}, false);
     context.showTripSummary({session_id: 'trip_pending'}, {user_id: 'guest_test'}, true);
