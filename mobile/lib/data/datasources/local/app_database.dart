@@ -731,6 +731,29 @@ class AppDatabase {
     return rows.map(PendingTripRow.fromMap).toList();
   }
 
+  /// History needs result metadata, never the potentially large sensor blobs.
+  Future<List<PendingTripRow>> getSyncedPendingTrips(String userId) async {
+    final rows = await (await db).query(
+      'pending_trips',
+      columns: [
+        'session_id',
+        'user_id',
+        'car_id',
+        'started_at_ms',
+        'ended_at_ms',
+        'created_at',
+        'end_reason',
+        'status',
+        'upload_attempts',
+        'server_result',
+      ],
+      where: 'user_id = ? AND status = ?',
+      whereArgs: [userId, 'SYNCED'],
+      orderBy: 'started_at_ms DESC',
+    );
+    return rows.map(PendingTripRow.fromMap).toList();
+  }
+
   Future<PendingTripRow?> getPendingTrip(
     String sessionId, {
     required String userId,

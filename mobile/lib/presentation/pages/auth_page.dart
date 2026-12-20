@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
 import '../widgets/privacy_policy_link.dart';
 import '../widgets/theme.dart';
 import '../../domain/models/auth_exception.dart';
@@ -43,6 +44,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   }
 
   void _setMode(String m) {
+    if (_loading) return;
     setState(() {
       _mode = m;
       _error = null;
@@ -67,7 +69,9 @@ class _AuthPageState extends ConsumerState<AuthPage> {
       }
       setState(() {
         _retryAfterSeconds--;
-        _error = _retryAfterSeconds > 0 ? _rateLimitMessage(_retryAfterSeconds) : null;
+        _error = _retryAfterSeconds > 0
+            ? _rateLimitMessage(_retryAfterSeconds)
+            : null;
         if (_retryAfterSeconds <= 0) timer.cancel();
       });
     });
@@ -95,14 +99,15 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   }
 
   Future<void> _continueAsGuest() async {
+    if (_loading) return;
     final authNotifier = ref.read(authProvider.notifier);
     setState(() => _loading = true);
     try {
       await authNotifier.continueAsGuest();
-      if (mounted && ref.read(authProvider).maybeWhen(
-            data: (s) => s != null,
-            orElse: () => false,
-          )) {
+      if (mounted &&
+          ref
+              .read(authProvider)
+              .maybeWhen(data: (s) => s != null, orElse: () => false)) {
         context.go('/');
       }
     } catch (e) {
@@ -113,6 +118,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   }
 
   Future<void> _submit(String mode) async {
+    if (_loading) return;
     final loginErr = RegExp(r'^[a-zA-Z]{5,15}$').hasMatch(_loginCtrl.text)
         ? null
         : 'Используйте 5–15 латинских букв';
@@ -122,7 +128,8 @@ class _AuthPageState extends ConsumerState<AuthPage> {
 
     if (loginErr != null || passErr != null) {
       setState(
-          () => _error = [loginErr, passErr].whereType<String>().join('; '));
+        () => _error = [loginErr, passErr].whereType<String>().join('; '),
+      );
       return;
     }
 
@@ -136,15 +143,21 @@ class _AuthPageState extends ConsumerState<AuthPage> {
     final authNotifier = ref.read(authProvider.notifier);
     try {
       if (mode == 'register') {
-        await authNotifier.register(login: _loginCtrl.text, password: _passCtrl.text);
+        await authNotifier.register(
+          login: _loginCtrl.text,
+          password: _passCtrl.text,
+        );
       } else {
-        await authNotifier.login(login: _loginCtrl.text, password: _passCtrl.text);
+        await authNotifier.login(
+          login: _loginCtrl.text,
+          password: _passCtrl.text,
+        );
       }
 
-      if (mounted && ref.read(authProvider).maybeWhen(
-            data: (s) => s != null,
-            orElse: () => false,
-          )) {
+      if (mounted &&
+          ref
+              .read(authProvider)
+              .maybeWhen(data: (s) => s != null, orElse: () => false)) {
         context.go('/');
       }
     } catch (e) {
@@ -157,7 +170,10 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   bool get _submitDisabled => _loading || _retryAfterSeconds > 0;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_loading, child: _buildContent(context));
+
+  Widget _buildContent(BuildContext context) {
     if (_mode == 'welcome') {
       return Scaffold(
         backgroundColor: AppTheme.colorBgRoot,
@@ -198,7 +214,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: _continueAsGuest,
+                    onPressed: _loading ? null : _continueAsGuest,
                     child: Text('Начать как гость'),
                   ),
                 ),
@@ -206,7 +222,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton(
-                    onPressed: () => _setMode('login'),
+                    onPressed: _loading ? null : () => _setMode('login'),
                     child: Text('Вход'),
                   ),
                 ),
@@ -214,7 +230,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton(
-                    onPressed: () => _setMode('register'),
+                    onPressed: _loading ? null : () => _setMode('register'),
                     child: Text('Регистрация'),
                   ),
                 ),
@@ -233,7 +249,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
       appBar: AppBar(
         leading: IconButton(
           icon: Icon(Icons.arrow_back),
-          onPressed: () => _setMode('welcome'),
+          onPressed: _loading ? null : () => _setMode('welcome'),
         ),
         title: Text(isRegister ? 'Регистрация' : 'Вход'),
       ),

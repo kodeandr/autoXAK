@@ -75,8 +75,18 @@ class SecureStorage {
   }
 
   Future<String?> getToken() async {
-    final session = (await readBundle())?['session'];
-    return session is Map ? session['token'] as String? : null;
+    final bundle = await readBundle();
+    if (bundle == null || bundle['pending_migration'] != null) return null;
+    final session = bundle['session'];
+    if (session is! Map) return null;
+    final token = session['token'];
+    final userId = session['user_id'];
+    if (token is! String ||
+        userId is! String ||
+        !jwtSubjectMatches(token, userId)) {
+      return null;
+    }
+    return token;
   }
 
   Future<void> clear() => _storage.deleteAll();
@@ -87,21 +97,31 @@ class SecureStorage {
     }
   }
 
-  /// Opaque tokens remain supported; parseable JWTs must identify this owner.
+  /// Check the owner claim only; server-side signature validation is separate.
   static bool jwtSubjectMatches(String token, String userId) {
     final parts = token.split('.');
-    if (parts.length != 3) return true;
+    if (parts.length != 3 ||
+        userId.isEmpty ||
+        parts.any((part) => part.isEmpty)) {
+      return false;
+    }
     try {
+      final header = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[0]))),
+      );
+      if (header is! Map ||
+          base64Url.decode(base64Url.normalize(parts[2])).isEmpty) {
+        return false;
+      }
       final payload = utf8.decode(
         base64Url.decode(base64Url.normalize(parts[1])),
       );
       final decoded = jsonDecode(payload);
-      if (decoded is Map && decoded['sub'] is String) {
-        return decoded['sub'] == userId;
-      }
+      return decoded is Map &&
+          decoded['sub'] is String &&
+          decoded['sub'] == userId;
     } on FormatException {
-      return true;
+      return false;
     }
-    return true;
   }
 }

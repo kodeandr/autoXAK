@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'helpers/test_jwt.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -20,9 +20,6 @@ class _AuthApi extends Mock implements AuthApi {}
 
 class _FailingDb extends Mock implements AppDatabase {}
 
-String _jwt(String sub) =>
-    'header.${base64Url.encode(utf8.encode(jsonEncode({'sub': sub}))).replaceAll('=', '')}.signature';
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() {
@@ -36,7 +33,7 @@ void main() {
     () async {
       const native = FlutterSecureStorage();
       FlutterSecureStorage.setMockInitialValues({
-        'autoxak_jwt_token': _jwt('owner'),
+        'autoxak_jwt_token': testJwt('owner'),
         'autoxak_user_id': 'owner',
         'autoxak_is_guest': 'false',
       });
@@ -45,10 +42,13 @@ void main() {
       expect((bundle!['session'] as Map)['user_id'], 'owner');
       final values = await native.readAll();
       expect(values.keys, ['autoxak_session_bundle_v1']);
-      expect(SecureStorage.jwtSubjectMatches(_jwt('other'), 'owner'), isFalse);
+      expect(
+        SecureStorage.jwtSubjectMatches(testJwt('other'), 'owner'),
+        isFalse,
+      );
 
       FlutterSecureStorage.setMockInitialValues({
-        'autoxak_jwt_token': _jwt('other'),
+        'autoxak_jwt_token': testJwt('other'),
         'autoxak_user_id': 'owner',
       });
       expect(await storage.readBundle(), isNull);
@@ -81,7 +81,7 @@ void main() {
       );
       await storage.writeBundle(
         session: {
-          'token': _jwt('account'),
+          'token': testJwt('account'),
           'user_id': 'account',
           'name': 'Account',
           'car_id': 'car',
@@ -117,7 +117,7 @@ void main() {
     final api = _AuthApi();
     await storage.writeBundle(
       session: {
-        'token': _jwt('someone-else'),
+        'token': testJwt('someone-else'),
         'user_id': 'owner',
         'name': 'Owner',
         'car_id': 'car',
@@ -139,7 +139,7 @@ void main() {
       final db = _FailingDb();
       await storage.writeBundle(
         session: {
-          'token': 'guest-token',
+          'token': testJwt('guest'),
           'user_id': 'guest',
           'name': 'Guest',
           'car_id': 'car',
@@ -151,12 +151,12 @@ void main() {
         () => api.login(
           login: 'login',
           password: 'password',
-          guestToken: 'guest-token',
+          guestToken: testJwt('guest'),
           guestId: 'guest',
         ),
       ).thenAnswer(
-        (_) async => const AuthTokenResponse(
-          token: 'account-token',
+        (_) async => AuthTokenResponse(
+          token: testJwt('account'),
           userId: 'account',
           name: 'Account',
           carId: 'car',
@@ -195,10 +195,12 @@ void main() {
     'active guest is retained and a stale 401 cannot pause a new guest',
     () async {
       final api = _AuthApi();
+      final db = await AppDatabase.open(customDbPath: ':memory:');
+      addTearDown(db.close);
       final storage = SecureStorage(storage: const FlutterSecureStorage());
       await storage.writeBundle(
         session: {
-          'token': 'old-token',
+          'token': testJwt('guest-old'),
           'user_id': 'guest-old',
           'name': 'Guest',
           'car_id': 'car',
@@ -207,8 +209,8 @@ void main() {
       );
       when(api.getMe).thenThrow(const AuthException(message: 'offline'));
       when(api.continueAsGuest).thenAnswer(
-        (_) async => const AuthTokenResponse(
-          token: 'new-token',
+        (_) async => AuthTokenResponse(
+          token: testJwt('guest-new'),
           userId: 'guest-new',
           name: 'Guest',
           carId: 'car',
@@ -217,6 +219,7 @@ void main() {
       );
       final container = ProviderContainer(
         overrides: [
+          appDatabaseProvider.overrideWith((ref) async => db),
           authRepositoryProvider.overrideWithValue(
             AuthRepository(api: api, storage: storage),
           ),
@@ -232,9 +235,15 @@ void main() {
       await container.read(authProvider.notifier).continueAsGuest();
       expect(container.read(reauthRequiredProvider), isFalse);
       expect(container.read(authProvider).asData?.value?.userId, 'guest-new');
-      container.read(authUnauthorizedHandlerProvider)(401, 'old-token');
+      container.read(authUnauthorizedHandlerProvider)(
+        401,
+        testJwt('guest-old'),
+      );
       expect(container.read(reauthRequiredProvider), isFalse);
-      container.read(authUnauthorizedHandlerProvider)(401, 'new-token');
+      container.read(authUnauthorizedHandlerProvider)(
+        401,
+        testJwt('guest-new'),
+      );
       expect(container.read(reauthRequiredProvider), isTrue);
     },
   );

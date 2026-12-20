@@ -1,3 +1,5 @@
+import 'helpers/test_jwt.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:dio/dio.dart';
@@ -35,7 +37,7 @@ void main() {
       () async {
         // Arrange
         final mockResponse = AuthTokenResponse(
-          token: 'guest_token_123',
+          token: testJwt('guest_abc123'),
           userId: 'guest_abc123',
           name: 'Гость',
           carId: 'haval_jolion_15t_4wd',
@@ -48,7 +50,7 @@ void main() {
         final session = await authRepository.continueAsGuest();
 
         // Assert
-        expect(session.token, 'guest_token_123');
+        expect(session.token, testJwt('guest_abc123'));
         expect(session.userId, 'guest_abc123');
         expect(session.isGuest, true);
       },
@@ -57,7 +59,7 @@ void main() {
     test('login merges guest session when guest is active', () async {
       // Arrange
       final mockResponse = AuthTokenResponse(
-        token: 'account_token_456',
+        token: testJwt('account_user_456'),
         userId: 'account_user_456',
         name: 'John Doe',
         carId: 'haval_jolion_15t_4wd',
@@ -94,7 +96,7 @@ void main() {
     test('register saves session and clears guest status', () async {
       // Arrange
       final mockResponse = AuthTokenResponse(
-        token: 'new_account_token',
+        token: testJwt('new_account_user'),
         userId: 'new_account_user',
         name: 'Jane Smith',
         carId: 'haval_jolion_15t_4wd',
@@ -126,7 +128,7 @@ void main() {
       when(() => mockStorage.readBundle()).thenAnswer(
         (_) async => {
           'session': {
-            'token': 'stored_token',
+            'token': testJwt('stored_user_id'),
             'user_id': 'stored_user_id',
             'name': 'Иван',
             'car_id': 'jolion_2021',
@@ -142,7 +144,7 @@ void main() {
 
       // Assert
       expect(session, isNotNull);
-      expect(session!.token, 'stored_token');
+      expect(session!.token, testJwt('stored_user_id'));
       expect(session.userId, 'stored_user_id');
       expect(session.name, 'Иван');
       expect(session.carId, 'jolion_2021');
@@ -160,7 +162,7 @@ void main() {
       when(() => mockStorage.readBundle()).thenAnswer(
         (_) async => {
           'session': {
-            'token': 'token',
+            'token': testJwt('user123'),
             'user_id': 'user123',
             'name': 'Иван',
             'car_id': 'car',

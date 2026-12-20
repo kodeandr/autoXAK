@@ -99,6 +99,7 @@ void main() {
           login: 'login',
           password: 'password',
           guestSession: guest,
+          omitGuestProof: false,
         ),
       ).thenAnswer((_) async => account);
       await db.insertPendingTrip(
@@ -152,6 +153,7 @@ void main() {
         login: 'login',
         password: 'wrong',
         guestSession: guest,
+        omitGuestProof: false,
       ),
     ).thenThrow(StateError('wrong password'));
     final container = ProviderContainer(
@@ -215,6 +217,7 @@ void main() {
             login: 'account',
             password: 'password',
             guestSession: null,
+            omitGuestProof: false,
           ),
         ).thenAnswer((_) async {
           await assertDurableBeforeCredentials();

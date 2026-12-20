@@ -312,9 +312,7 @@ class OfflineSyncEngine {
     final create = await _createTripOnServer(trip, vehicle);
     if (create.outcome != SyncOutcome.synced) return create;
 
-    // Old clients could acknowledge a truncated projection of a local chunk.
-    // Replay even acknowledged chunks so the server verifies every payload.
-    final chunks = await _syncChunks(trip, start, force: true);
+    final chunks = await _syncChunks(trip, start);
     if (chunks.failure != null) return chunks.failure!;
 
     final complete = await _completeTrip(trip, chunks.chunkCount);

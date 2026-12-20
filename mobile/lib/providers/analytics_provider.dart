@@ -33,10 +33,13 @@ class HistoryRepository {
   /// A server record always wins: once the trip is saved the server result is
   /// authoritative, even if a local copy of the same session still exists.
   Future<HistoryLoad> getHistory(String userId) async {
-    final local = await _db.getPendingTrips(
-      userId,
-      statuses: ['PENDING', 'FAILED_PERMANENT'],
-    );
+    final local = [
+      ...await _db.getPendingTrips(
+        userId,
+        statuses: ['PENDING', 'FAILED_PERMANENT'],
+      ),
+      ...await _db.getSyncedPendingTrips(userId),
+    ];
 
     String? serverError;
     final server = <String, HistoryTrip>{};
@@ -161,10 +164,19 @@ class HistoryRepository {
   /// not calculated yet has no confirmed benefit.
   HistoryTrip _queuedTrip(PendingTripRow row) {
     final seconds = (row.endedAtMs - row.startedAtMs) / 1000;
+    final result = row.status == 'SYNCED'
+        ? decodeServerResult(row.serverResult)
+        : null;
+    double? number(Object? value) => value is num ? value.toDouble() : null;
     return HistoryTrip(
       sessionId: row.sessionId,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(row.createdAt),
-      durationSeconds: seconds < 0 ? null : seconds,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(row.startedAtMs),
+      durationSeconds:
+          number(result?['duration_seconds']) ?? (seconds < 0 ? null : seconds),
+      savingsRub: result?['status'] == 'RECORDED'
+          ? null
+          : number(result?['cost_savings_rub']),
+      distanceKm: number(result?['distance_km']),
       syncStatus: row.status,
       lastError: _russianError(row.lastError),
     );
@@ -185,7 +197,9 @@ String _describeError(DioException e, String operation) {
   return '$operation недоступна: нет соединения';
 }
 
-final historyRepositoryProvider = FutureProvider<HistoryRepository>((ref) async {
+final historyRepositoryProvider = FutureProvider<HistoryRepository>((
+  ref,
+) async {
   // Rebuilds on login/logout; the Bearer token is injected per request by the
   // shared Dio client, so an expired session is never baked in here.
   final userId = ref.watch(authProvider.select((s) => s.asData?.value?.userId));

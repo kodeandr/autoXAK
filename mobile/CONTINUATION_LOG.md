@@ -1,3 +1,46 @@
+## Stage E4 — Final 6 Surgical Audit Fixes — COMPLETE
+
+**Branch:** `feat/mobile-app`, on top of Stage E3 (`ba55598`).
+**Scope:** only `mobile/`; `app/api/auth.py` inspected read-only.
+
+- **P0-1:** JWT owner checks fail closed for opaque/malformed tokens, missing or
+  non-string subjects, empty owners and mismatches. `getToken()` validates the
+  stored owner. Tests use a shared structurally valid JWT helper, not a bypass.
+- **P0-2:** an active `pending_migration` blocks both the general Dio token
+  loader and repository session reads/cache publication. Target credentials are
+  published only after SQLite migration succeeds and the journal is cleared.
+- **P1-1:** all five auth mutations and startup restoration share one sequential
+  queue. Auth UI blocks back navigation, mode changes, guest and submit actions
+  during flight, including repeated callbacks before the next widget rebuild.
+- **P1-2:** expired guest replacement migrates the old local queue through WAL.
+  Login/register omit known-expired proof, or retry once without proof only for
+  backend `403` / `Guest session proof is required`; wrong-password `401` is
+  never retried as a proof failure. Local ownership migrates before publication.
+  Failed guest creation retains the prior owner for a safe retry.
+- **P1-3:** normal v2 uploads skip `ACKNOWLEDGED` chunks; forced replay remains
+  only in missing-chunk and raw-conflict `409` reconciliation paths.
+- **P1-4:** an owner-scoped metadata-only SQLite query keeps local `SYNCED`
+  results in history when v1 does not list them. Server rows win deduplication;
+  rows sort newest-start-first and `RECORDED` never invents monetary savings.
+
+### Final verification
+
+Commands executed sequentially from `C:\src\autoXAK\mobile`:
+
+- `flutter analyze --fatal-infos` → `No issues found! (ran in 1.4s)`.
+- `flutter test` → `00:08 +270: All tests passed!`.
+- `flutter build apk --dart-define=FLAVOR=prod --debug` →
+  `Running Gradle task 'assembleDebug'... 17.9s` and
+  `✓ Built build\app\outputs\flutter-apk\app-debug.apk`.
+- Build warning: the current Kotlin Gradle Plugin must migrate to Built-in
+  Kotlin before future Flutter versions; this build succeeded unchanged.
+- Initial validation found three style infos and three legacy opaque-token
+  fixtures; corrected in one fix attempt each, then all checks passed.
+- `git diff --name-only 316b098..HEAD -- app/ static/` → empty.
+- `git diff --check` → empty. No push performed.
+
+---
+
 ## Stage E3 — Final Red Team Closure (P0/P1)
 
 **Branch:** `feat/mobile-app`, based on `316b098`
@@ -57,8 +100,8 @@
 
 > This file started as the Milestone 2 resolution log. The Stage A–E history
 > below is appended newest-last; start from the last section for current state.
-> **Current state: Stages E1 + E2 complete — ready for the final Astra re-audit
-> and the field test.**
+> **Current state: Stage E4 complete — analyzer, 270 tests and debug APK build
+> passed; ready for the field test.**
 
 ## Stage E2 — Red Team UI / Timezone / Garage P2 Fixes
 

@@ -68,12 +68,24 @@ final authRepositoryProvider = Provider((ref) {
 /// Auth state — holds current session and login state
 class AuthNotifier extends AsyncNotifier<AuthSession?> {
   late AuthRepository _authRepository;
+  Future<void> _authQueue = Future.value();
+
+  Future<T> _serialize<T>(Future<T> Function() operation) {
+    final result = _authQueue.then((_) => operation());
+    _authQueue = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
 
   @override
-  Future<AuthSession?> build() async {
+  Future<AuthSession?> build() {
     _authRepository = ref.watch(authRepositoryProvider);
-    await _resumePendingMigration();
-    return _authRepository.getCurrentSession();
+    return _serialize(() async {
+      await _resumePendingMigration();
+      return _authRepository.getCurrentSession();
+    });
   }
 
   Future<void> _resumePendingMigration() async {
@@ -90,7 +102,9 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   /// Continue as guest
-  Future<void> continueAsGuest() async {
+  Future<void> continueAsGuest() => _serialize(_continueAsGuest);
+
+  Future<void> _continueAsGuest() async {
     await _resumePendingMigration();
     final current = state.asData?.value;
     if (current != null &&
@@ -101,11 +115,17 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
-      final session = await _authRepository.continueAsGuest();
+      final session = await _authRepository.continueAsGuest(
+        previousGuest: current != null && current.isGuest ? current : null,
+      );
+      await _resumePendingMigration();
       ref.read(reauthRequiredProvider.notifier).state = false;
       state = AsyncValue.data(session);
     } catch (e, st) {
-      state = AsyncValue.error(e, st);
+      final journalPending = await _authRepository.pendingMigration != null;
+      state = current == null || journalPending
+          ? AsyncValue.error(e, st)
+          : AsyncValue.data(current);
       rethrow;
     }
   }
@@ -115,13 +135,17 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   /// The guest session is captured *before* switching to `loading`, because a
   /// loading state no longer carries the previous data. It is rethrown so the
   /// auth screen can show the typed [AuthException] instead of a generic error.
-  Future<void> register({
+  Future<void> register({required String login, required String password}) =>
+      _serialize(() => _register(login: login, password: password));
+
+  Future<void> _register({
     required String login,
     required String password,
   }) async {
     await _resumePendingMigration();
     final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
+    final omitGuestProof = ref.read(reauthRequiredProvider);
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
@@ -129,6 +153,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
         login: login,
         password: password,
         guestSession: guestSession,
+        omitGuestProof: omitGuestProof,
       );
       if (guestSession != null && guestSession.userId != session.userId) {
         final db = await ref.read(appDatabaseProvider.future);
@@ -147,10 +172,14 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   /// Login with credentials, merging the guest session if one is active.
-  Future<void> login({required String login, required String password}) async {
+  Future<void> login({required String login, required String password}) =>
+      _serialize(() => _login(login: login, password: password));
+
+  Future<void> _login({required String login, required String password}) async {
     await _resumePendingMigration();
     final previous = state.asData?.value;
     final guestSession = _activeGuestSession();
+    final omitGuestProof = ref.read(reauthRequiredProvider);
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     state = const AsyncValue.loading();
     try {
@@ -158,6 +187,7 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
         login: login,
         password: password,
         guestSession: guestSession,
+        omitGuestProof: omitGuestProof,
       );
       if (guestSession != null && guestSession.userId != session.userId) {
         final db = await ref.read(appDatabaseProvider.future);
@@ -175,7 +205,10 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
     }
   }
 
-  Future<void> updateActiveCarId(String carId) async {
+  Future<void> updateActiveCarId(String carId) =>
+      _serialize(() => _updateActiveCarId(carId));
+
+  Future<void> _updateActiveCarId(String carId) async {
     final session = state.asData?.value;
     if (session == null) return;
     final storage = ref.read(secureStorageProvider);
@@ -206,7 +239,9 @@ class AuthNotifier extends AsyncNotifier<AuthSession?> {
   }
 
   /// Logout
-  Future<void> logout() async {
+  Future<void> logout() => _serialize(_logout);
+
+  Future<void> _logout() async {
     await _resumePendingMigration();
     await ref.read(recordingSessionProvider.notifier).stopForAuthChange();
     await _authRepository.logout();

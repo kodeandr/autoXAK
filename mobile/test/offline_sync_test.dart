@@ -1,3 +1,5 @@
+import 'helpers/test_jwt.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -310,7 +312,7 @@ void main() {
       engine = OfflineSyncEngine(
         db: db,
         userId: _user,
-        token: 'test-token',
+        token: testJwt(_user),
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),
@@ -320,6 +322,39 @@ void main() {
     tearDown(() async {
       engine.dispose();
       await db.close();
+    });
+
+    test('normal v2 upload resumes after acknowledged chunks', () async {
+      _stubHappyPath(apiV2, apiV1);
+      await _queueTrip(db, chunkCount: 3, motionPerChunk: 40);
+      await db.updatePendingChunkStatus(
+        'trip-001',
+        0,
+        'ACKNOWLEDGED',
+        userId: _user,
+      );
+      await engine.sync();
+      verifyNever(
+        () => apiV2.uploadChunk(
+          tripId: 'trip-001',
+          sequence: 0,
+          payload: any(named: 'payload'),
+        ),
+      );
+      verify(
+        () => apiV2.uploadChunk(
+          tripId: 'trip-001',
+          sequence: 1,
+          payload: any(named: 'payload'),
+        ),
+      ).called(1);
+      verify(
+        () => apiV2.uploadChunk(
+          tripId: 'trip-001',
+          sequence: 2,
+          payload: any(named: 'payload'),
+        ),
+      ).called(1);
     });
 
     test(
@@ -578,7 +613,7 @@ void main() {
       engine = OfflineSyncEngine(
         db: db,
         userId: _user,
-        token: 'test-token',
+        token: testJwt(_user),
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),
@@ -1082,7 +1117,7 @@ void main() {
       engine = OfflineSyncEngine(
         db: db,
         userId: _user,
-        token: 'test-token',
+        token: testJwt(_user),
         apiV2: v2,
         apiV1: v1,
       );
@@ -1115,18 +1150,18 @@ void main() {
         final cancelB = CancelToken();
         final dioA = DioClientFactory.createForSync(
           baseUrl: 'https://example.test',
-          token: 'token-A',
+          token: testJwt('A'),
           cancelToken: cancelA,
         )..httpClientAdapter = gateA;
         final dioB = DioClientFactory.createForSync(
           baseUrl: 'https://example.test',
-          token: 'token-B',
+          token: testJwt('B'),
           cancelToken: cancelB,
         )..httpClientAdapter = gateB;
         final engineA = OfflineSyncEngine(
           db: db,
           userId: 'A',
-          token: 'token-A',
+          token: testJwt('A'),
           apiV2: RecordingsApiV2(dioA),
           apiV1: RecordingsApiV1(dioA),
           cancelToken: cancelA,
@@ -1134,7 +1169,7 @@ void main() {
         final engineB = OfflineSyncEngine(
           db: db,
           userId: 'B',
-          token: 'token-B',
+          token: testJwt('B'),
           apiV2: RecordingsApiV2(dioB),
           apiV1: RecordingsApiV1(dioB),
           cancelToken: cancelB,
@@ -1148,12 +1183,12 @@ void main() {
         expect(gateA.requests, hasLength(1));
         expect(
           gateA.requests.single.headers['Authorization'],
-          'Bearer token-A',
+          'Bearer ${testJwt('A')}',
         );
         expect((gateA.requests.single.data as Map)['user_id'], 'A');
         expect(
           gateB.requests.single.headers['Authorization'],
-          'Bearer token-B',
+          'Bearer ${testJwt('B')}',
         );
         expect((gateB.requests.single.data as Map)['user_id'], 'B');
         expect(
@@ -1743,7 +1778,7 @@ void main() {
       final engine = OfflineSyncEngine(
         db: db,
         userId: _user,
-        token: 'test-token',
+        token: testJwt(_user),
         apiV2: apiV2,
         apiV1: apiV1,
         backoff: (_) => const Duration(milliseconds: 5),

@@ -35,15 +35,18 @@ class AuthRepository {
   Future<void> completePendingMigration() async {
     final bundle = await storage.readBundle();
     if (bundle == null) return;
-    final session = bundle['session'];
-    if (session is Map) {
-      await storage.writeBundle(session: Map<String, dynamic>.from(session));
-    }
+    final session = await _readStoredSession(allowPending: true);
+    if (session == null) throw StateError('Повреждён журнал переноса поездок');
+    await storage.writeBundle(
+      session: Map<String, dynamic>.from(bundle['session'] as Map),
+    );
+    _currentSession = session;
   }
 
   /// Online verification refreshes the profile; offline startup keeps the
   /// atomically stored owner session to avoid orphaning queued trips.
   Future<AuthSession?> getCurrentSession() async {
+    if ((await storage.readBundle())?['pending_migration'] != null) return null;
     if (_currentSession != null) return _currentSession;
     final stored = await _readStoredSession();
     if (stored == null) return null;
@@ -67,26 +70,35 @@ class AuthRepository {
     return session;
   }
 
-  Future<AuthSession> continueAsGuest() async {
+  Future<AuthSession> continueAsGuest({AuthSession? previousGuest}) async {
     final response = await api.continueAsGuest();
-    final session = _sessionFromResponse(response);
-    _validateOwner(session);
-    await _saveSession(session);
-    _currentSession = session;
-    return session;
+    return _adopt(response, guestSession: previousGuest);
   }
 
   Future<AuthSession> register({
     required String login,
     required String password,
     AuthSession? guestSession,
+    bool omitGuestProof = false,
   }) async {
-    final response = await api.register(
+    Future<AuthTokenResponse> request(bool withProof) => api.register(
       login: login,
       password: password,
-      guestToken: guestSession?.token,
-      guestId: guestSession?.userId,
+      guestToken: withProof ? guestSession?.token : null,
+      guestId: withProof ? guestSession?.userId : null,
     );
+    AuthTokenResponse response;
+    try {
+      response = await request(!omitGuestProof);
+    } on AuthException catch (e) {
+      if (guestSession == null ||
+          omitGuestProof ||
+          e.statusCode != 403 ||
+          e.message != 'Guest session proof is required') {
+        rethrow;
+      }
+      response = await request(false);
+    }
     return _adopt(response, guestSession: guestSession);
   }
 
@@ -94,13 +106,26 @@ class AuthRepository {
     required String login,
     required String password,
     AuthSession? guestSession,
+    bool omitGuestProof = false,
   }) async {
-    final response = await api.login(
+    Future<AuthTokenResponse> request(bool withProof) => api.login(
       login: login,
       password: password,
-      guestToken: guestSession?.token,
-      guestId: guestSession?.userId,
+      guestToken: withProof ? guestSession?.token : null,
+      guestId: withProof ? guestSession?.userId : null,
     );
+    AuthTokenResponse response;
+    try {
+      response = await request(!omitGuestProof);
+    } on AuthException catch (e) {
+      if (guestSession == null ||
+          omitGuestProof ||
+          e.statusCode != 403 ||
+          e.message != 'Guest session proof is required') {
+        rethrow;
+      }
+      response = await request(false);
+    }
     return _adopt(response, guestSession: guestSession);
   }
 
@@ -115,7 +140,7 @@ class AuthRepository {
         ? {'from_user_id': guestSession.userId, 'to_user_id': session.userId}
         : null;
     await _saveSession(session, pendingMigration: pending);
-    _currentSession = session;
+    _currentSession = pending == null ? session : null;
     return session;
   }
 
@@ -124,8 +149,9 @@ class AuthRepository {
     await storage.clear();
   }
 
-  Future<AuthSession?> _readStoredSession() async {
+  Future<AuthSession?> _readStoredSession({bool allowPending = false}) async {
     final bundle = await storage.readBundle();
+    if (!allowPending && bundle?['pending_migration'] != null) return null;
     final value = bundle?['session'];
     if (value is! Map) return null;
     try {

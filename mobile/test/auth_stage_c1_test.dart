@@ -1,3 +1,5 @@
+import 'helpers/test_jwt.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -60,7 +62,7 @@ void main() {
       adapter = _RecordingAdapter((options) async {
         return _jsonBody(200, {
           'status': 'ok',
-          'token': 'account_token',
+          'token': testJwt('account_alice'),
           'user_id': 'account_alice',
           'name': 'alice',
           'car_id': 'haval_jolion_15t_4wd',
@@ -308,7 +310,7 @@ void main() {
         when(() => storage.readBundle()).thenAnswer(
           (_) async => {
             'session': {
-              'token': 'jwt',
+              'token': testJwt('account_alice'),
               'user_id': 'account_alice',
               'is_guest': false,
               'name': 'alice',
@@ -342,7 +344,7 @@ void main() {
       when(() => storage.readBundle()).thenAnswer(
         (_) async => {
           'session': {
-            'token': 'jwt',
+            'token': testJwt('account_alice'),
             'user_id': 'account_alice',
             'is_guest': false,
             'name': 'alice',
@@ -369,7 +371,7 @@ void main() {
       when(() => storage.readBundle()).thenAnswer(
         (_) async => {
           'session': {
-            'token': 'jwt',
+            'token': testJwt('stale_id'),
             'user_id': 'stale_id',
             'is_guest': false,
             'name': 'stale',
@@ -388,7 +390,7 @@ void main() {
       dio.httpClientAdapter = _RecordingAdapter(
         (options) async => _jsonBody(200, {
           'status': 'ok',
-          'token': 'fresh_jwt',
+          'token': testJwt('account_alice'),
           'user_id': 'account_alice',
           'name': 'alice',
           'car_id': 'jolion_2021',
@@ -401,7 +403,7 @@ void main() {
         storage: storage,
       ).getCurrentSession();
 
-      expect(restored?.token, 'fresh_jwt');
+      expect(restored?.token, testJwt('account_alice'));
       expect(restored?.name, 'alice');
       verify(
         () => storage.writeBundle(
