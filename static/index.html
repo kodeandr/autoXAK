@@ -583,6 +583,14 @@
         .swipe-thumb.dragging {
             transition: none;
         }
+        /* While the trip is being finalized the track reports progress instead of inviting a second swipe. */
+        .swipe-container[data-finalizing] {
+            cursor: progress;
+            opacity: 0.75;
+        }
+        .swipe-container[data-finalizing] .swipe-thumb {
+            pointer-events: none;
+        }
 
         /* ==================== 4. ИТОГ ПОЕЗДКИ (ОНЛАЙН И БЕЗ ИНТЕРНЕТА) ==================== */
         .summary-modal-overlay {
@@ -1108,37 +1116,89 @@
     let startingTrip = false;
     let gpsSamples = [], motionSamples = [];
     let captureGeoPermission = 'unknown', captureMotionPermission = 'unknown';
-    let saveActiveDraft = null, draftSaveChain = Promise.resolve();
+    let saveActiveDraft = null;
+    // A checkpoint that is still running must not queue another one: a growing
+    // stream would otherwise keep IndexedDB busy for the whole trip.
+    let draftInFlight = null, draftPending = false, draftClosed = false;
     let pendingFinishedPayload = null, finishingTrip = false;
     let releaseRecordingLock = null;
     let estimateController = null, lastEstimateRequestMs = 0;
     let recordingOwnerId = null, recordingCarId = null;
 
-    // Active trip auto-checkpoint & pause-aware monotonic timeline
+    // Active trip checkpoint & HUD clock
     let draftCheckpointInterval = null;
-    let lastWallMs = 0;
-    let totalPausedMs = 0;
+    let hudLastSec = null;
     let activeTripTimeSec = 0;
-    let lastGpsCoords = null;
-    let lastShockFiltered = 0;
-    let lastShockQuietSince = 0;
-    let lastShockArmed = true;
-    const PAUSE_WALL_GAP_MS = 1500; // wall-clock gap beyond which we treat as interruption pause
-    const MAX_DT_SEC = 1.0; // max allowed timestamp step in telemetry_stream after sanitization
+    const HUD_TICK_MS = 1000; // HUD text is redrawn once a second, never from devicemotion
+    const MOTION_MIN_INTERVAL_MS = 20; // devicemotion is sampled at most 50 Hz
+    const PREVIEW_WINDOW_SAMPLES = 3000; // provisional estimate uses the tail, not the whole trip
+    const FINISH_TIMEOUT_MS = 8000; // the UI must never wait longer than this on the network
+    const SAVE_TIMEOUT_MS = 1500; // a blocked IndexedDB write must not stall the finish path
+
+    function withTimeout(promise, ms, fallback) {
+        return new Promise(resolve => {
+            const timer = setTimeout(() => resolve(fallback), ms);
+            Promise.resolve(promise).then(value => {clearTimeout(timer); resolve(value);},
+                () => {clearTimeout(timer); resolve(fallback);});
+        });
+    }
+
+    // One write at a time: the latest request made while a write is running is
+    // coalesced into a single follow-up instead of growing an unbounded queue.
+    function flushActiveDraft() {
+        if (!saveActiveDraft || draftClosed) return Promise.resolve();
+        if (draftInFlight) {draftPending = true; return draftInFlight;}
+        draftInFlight = (async () => {
+            try {
+                do {
+                    draftPending = false;
+                    await saveActiveDraft();
+                } while (draftPending && !draftClosed);
+            } finally {
+                draftInFlight = null;
+            }
+        })();
+        return draftInFlight;
+    }
+
+    function haltDraftWrites() {
+        draftClosed = true;
+        draftPending = false;
+        clearInterval(draftCheckpointInterval);
+        clearInterval(draftTimerInterval);
+        draftCheckpointInterval = draftTimerInterval = null;
+    }
+
+    // The estimate is a bounded tail sample: serialising a whole multi-hour
+    // trip inside the 1 Hz HUD tick is what made the timer stutter.
+    function previewSamples() {
+        const end = telemetryStream.length;
+        const start = Math.max(0, end - PREVIEW_WINDOW_SAMPLES);
+        let firstGps = -1;
+        for (let i = start; i < end; i++) {
+            if (telemetryStream[i].lat !== null && telemetryStream[i].lon !== null) {firstGps = i; break;}
+        }
+        if (firstGps < 0) return null;
+        const usable = telemetryStream.slice(firstGps, end);
+        if (usable.length < 50) return null;
+        let withGps = 0;
+        for (let i = 0; i < usable.length; i++) if (usable[i].lat !== null && usable[i].lon !== null) withGps++;
+        if (withGps / usable.length < 0.9) return null;
+        for (let i = 1; i < usable.length; i++) if (usable[i].t - usable[i-1].t > 2) return null;
+        return usable;
+    }
 
     async function updateLiveEstimate() {
         if (!tripActive || estimateController || !navigator.onLine || telemetryStream.length < 50) return;
         const now = Date.now();
         if (now - lastEstimateRequestMs < 15000 || now - lastGpsFixMs > 5000) return;
-        const firstGps = telemetryStream.findIndex(point=>point.lat!==null && point.lon!==null);
-        if (firstGps<0) return;
-        const usable = telemetryStream.slice(firstGps);
-        if (usable.length<50 || usable.filter(point=>point.lat!==null && point.lon!==null).length / usable.length < 0.9) return;
-        if (usable.some((point,i)=>i && point.t-usable[i-1].t>2)) return;
+        const usable = previewSamples();
+        if (!usable) return;
         lastEstimateRequestMs = now;
         const sessionId = activeSessionId;
         const stride = Math.max(1, Math.ceil((usable.length-1)/5999));
-        const samples = usable.filter((_,i)=>i%stride===0);
+        const samples = [];
+        for (let i = 0; i < usable.length; i += stride) samples.push(usable[i]);
         if ((usable.length-1)%stride) samples.push(usable[usable.length-1]);
         const controller = new AbortController();
         estimateController = controller;
@@ -1173,13 +1233,13 @@
     }
 
     document.addEventListener('visibilitychange', () => {
-        if (tripActive && document.hidden && saveActiveDraft) saveActiveDraft();
+        if (tripActive && document.hidden) flushActiveDraft();
         if (tripActive && !document.hidden && 'wakeLock' in navigator && (!wakeLock || wakeLock.released)) {
             const sessionId=activeSessionId;
             navigator.wakeLock.request('screen').then(lock=>{if(tripActive && activeSessionId===sessionId) wakeLock=lock; else lock.release();}).catch(()=>{});
         }
     });
-    window.addEventListener('pagehide', () => {if (tripActive && saveActiveDraft) saveActiveDraft();});
+    window.addEventListener('pagehide', () => {if (tripActive) flushActiveDraft();});
 
     // Реальные координаты и скорость GPS
     let currentSpeedMps = 0.0;
@@ -1391,48 +1451,47 @@
         screen.classList.add(`glow-${state}`);
     }
 
-    async function beginActiveTrip() {
+    async function beginActiveTrip(restore = null) {
         if (tripActive || startingTrip) return;
         startingTrip = true;
 
         tripActive = true;
         startingTrip = false;
-        activeSessionId = globalThis.crypto?.randomUUID ? crypto.randomUUID() : 'session_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+        activeSessionId = restore?.sessionId || (globalThis.crypto?.randomUUID ? crypto.randomUUID() : 'session_' + Date.now() + '_' + Math.random().toString(36).slice(2));
         const recordingSessionId = activeSessionId;
-        recordingOwnerId = currentUserId;
-        recordingCarId = currentCarId;
+        recordingOwnerId = restore?.ownerId || currentUserId;
+        recordingCarId = restore?.carId || currentCarId;
         if (navigator.locks) {
             const sessionId=activeSessionId;
             const held=new Promise(resolve=>{releaseRecordingLock=resolve;});
             navigator.locks.request('autoxak-recorder:'+sessionId,()=>held).catch(error=>console.warn('[Recording]',error));
         }
-        telemetryStream = [];
+        telemetryStream = restore ? (restore.stream || []) : [];
         gpsSamples = []; motionSamples = [];
         captureGeoPermission = 'unknown';
-        tripStartTime = Date.now();
-        lastWallMs = Date.now();
-        totalPausedMs = 0;
-        activeTripTimeSec = 0;
-        lastGpsCoords = null;
-        lastShockFiltered = 0;
-        lastShockQuietSince = 0;
-        lastShockArmed = true;
-        draftSaveChain = Promise.resolve();
+        // A restored draft keeps its original start instant so the HUD clock
+        // continues from the elapsed time instead of restarting at 00:00.
+        tripStartTime = restore?.startedAtMs || Date.now();
+        hudLastSec = null;
+        activeTripTimeSec = (restore?.elapsedMs || 0) / 1000;
+        draftInFlight = null;
+        draftPending = false;
+        draftClosed = false;
         saveActiveDraft = () => {
-            if (!tripActive) return draftSaveChain;
             const draft = {session_id:activeSessionId, user_id:recordingOwnerId, car_id:recordingCarId,
-                telemetry_stream:[...telemetryStream], raw_recording:rawRecording('interrupted'),
+                telemetry_stream:telemetryStream, raw_recording:rawRecording('interrupted'),
                 startWallTime:tripStartTime, accumulatedActiveMs:activeTripTimeSec*1000,
                 distance_km:liveDistanceKm, smoothScore:100, harshAccelCount:liveHarshStarts,
                 harshBrakeCount:liveHarshBrakes, bumpsCount:liveBumpsCount, lastSavingsRub:0,
                 created_at: Date.now()};
-            draftSaveChain = draftSaveChain.catch(()=>{}).then(()=>AutoXAKOfflineStore.saveActiveTripDraft(draft));
-            draftSaveChain.catch(error=>console.warn('[Recording]',error));
-            return draftSaveChain;
+            // The object store clones the arrays when the transaction starts, so
+            // the draft can share them without copying the whole trip per checkpoint.
+            return AutoXAKOfflineStore.saveActiveTripDraft(draft).catch(error=>console.warn('[Recording]',error));
         };
-        saveActiveDraft();
-        draftTimerInterval = setInterval(saveActiveDraft, 5000);
-        draftCheckpointInterval = setInterval(saveActiveDraft, 2000);
+        flushActiveDraft();
+        // One checkpoint loop is enough: two overlapping intervals doubled the writes.
+        draftTimerInterval = null;
+        draftCheckpointInterval = setInterval(flushActiveDraft, 5000);
         lastTickMs = tripStartTime;
         currentSpeedMps = 0.0;
         prevGpsLat = null;
@@ -1442,10 +1501,11 @@
         lastGpsFixMs = 0; currentLat = currentLon = null;
         lastBumpTime = lastEventTime = 0;
 
-        liveDistanceKm = 0.0;
-        liveBumpsCount = 0;
-        liveHarshStarts = 0;
-        liveHarshBrakes = 0;
+        // A restored draft resumes its own counters instead of starting at zero.
+        liveDistanceKm = Number(restore?.distanceKm) || 0.0;
+        liveBumpsCount = Number(restore?.bumpsCount) || 0;
+        liveHarshStarts = Number(restore?.harshAccelCount) || 0;
+        liveHarshBrakes = Number(restore?.harshBrakeCount) || 0;
         gravInitialized = false;
         lastMotionMs = 0; shockFiltered = 0; shockArmed = true; shockQuietSince = 0;
         lastEstimateRequestMs = 0;
@@ -1462,26 +1522,27 @@
 
         document.getElementById('active-trip-screen').classList.add('active');
 
+        // The HUD runs on its own 1 Hz loop from the wall clock. Nothing here is
+        // driven by sensor callbacks, so the timer keeps ticking at 50 Hz sampling.
         tripTimerInterval = setInterval(() => {
-            const nowMs = Date.now();
-            lastTickMs = nowMs;
-
-            // Pause-aware monotonic clock: count only while visible, cap dt at 0.05s per tick to avoid wall-clock jumps
-            const wallDelta = nowMs - lastWallMs;
-            lastWallMs = nowMs;
-            if (wallDelta > PAUSE_WALL_GAP_MS) {
-                totalPausedMs += wallDelta - 0; // record pause duration
-            } else if (tripActive) {
-                activeTripTimeSec += Math.min(wallDelta, 50) / 1000;
-            }
-            const elapsedSec = activeTripTimeSec;
+            if (!tripActive) return;
+            const elapsedSec = Math.max(0, Math.floor((Date.now() - tripStartTime) / 1000));
             const elapsed = Math.floor(elapsedSec);
             const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
             const s = String(elapsed % 60).padStart(2, '0');
-            document.getElementById('trip-timer-display').innerText = `${m}:${s}`;
+            if (elapsed !== hudLastSec) {
+                hudLastSec = elapsed;
+                document.getElementById('trip-timer-display').innerText = `${m}:${s}`;
+                document.getElementById('trip-live-distance').innerText = formatDistance(liveDistanceKm);
+                document.getElementById('trip-live-bumps').innerText = String(liveBumpsCount);
+                document.getElementById('trip-live-bumps').title = motionSamples.length
+                    ? `Датчики: ${motionSamples.length} отсчётов. Вертикальные импульсы; дорожные события подтверждаются после поездки.`
+                    : 'Ожидаем датчики движения. Проверьте разрешение движения и ориентации.';
+                document.getElementById('pill-net-status').innerHTML = navigator.onLine ? "Интернет<br>подключен" : "Интернет<br>оффлайн";
+            }
 
             // Distance is integrated only on actual GPS callbacks, never twice by a timer.
-            if (nowMs - lastGpsFixMs > 5000) {
+            if (Date.now() - lastGpsFixMs > 5000) {
                 currentSpeedMps = 0;
                 document.getElementById('pill-gps-status').innerHTML = captureGeoPermission==='denied' ? 'GPS<br>нет доступа'
                     : captureGeoPermission==='unsupported' ? 'GPS<br>недоступен'
@@ -1490,13 +1551,8 @@
             }
             if (elapsedSec >= 86400) { finishActiveTrip('duration_limit'); return; }
 
-            document.getElementById('trip-live-distance').innerText = formatDistance(liveDistanceKm);
-            document.getElementById('pill-net-status').innerHTML = navigator.onLine ? "Интернет<br>подключен" : "Интернет<br>оффлайн";
-            document.getElementById('trip-live-bumps').title = motionSamples.length
-                ? `Датчики: ${motionSamples.length} отсчётов. Вертикальные импульсы; дорожные события подтверждаются после поездки.`
-                : 'Ожидаем датчики движения. Проверьте разрешение движения и ориентации.';
             updateLiveEstimate();
-        }, 1000);
+        }, HUD_TICK_MS);
 
         motionHandler = (event) => {
             if (!tripActive || activeSessionId !== recordingSessionId) return;
@@ -1510,6 +1566,9 @@
             const finite = value=>Number.isFinite(value) ? value : null;
             if (!['x','y','z'].some(axis=>Number.isFinite(source[axis])) && !['alpha','beta','gamma'].some(axis=>Number.isFinite(rotation[axis]))) return;
             if (nowMs < tripStartTime || (motionSamples.length && nowMs <= motionSamples[motionSamples.length-1].timestamp_ms)) return;
+            // Bound the sampling rate: a device may deliver devicemotion far above
+            // 50 Hz, and every extra sample costs memory and upload size.
+            if (motionSamples.length && nowMs - motionSamples[motionSamples.length-1].timestamp_ms < MOTION_MIN_INTERVAL_MS) return;
             if (motionSamples.length >= 499999) { finishActiveTrip('duration_limit'); return; }
             motionSamples.push({timestamp_ms:nowMs, event_timestamp_ms:Number.isFinite(event.timeStamp) && event.timeStamp>=0 ? event.timeStamp : null,
                 ax:finite(source.x), ay:finite(source.y), az:finite(source.z),
@@ -1601,7 +1660,7 @@
                 lastBumpTime = nowMs;
                 shockArmed=false;
                 liveBumpsCount++;
-                document.getElementById('trip-live-bumps').innerText = String(liveBumpsCount);
+                // The HUD redraws the counter on its next 1 Hz tick.
                 return; // Игнорируем продольный отклик во время проезда ямы/лежачего полицейского
             }
 
@@ -1817,17 +1876,33 @@
     async function finishActiveTrip(endReason='user') {
         if(finishingTrip || (!tripActive && !pendingFinishedPayload)) return;
         finishingTrip=true;tripActive=false;closeGeoModals();
+
+        // 1. Stop every producer synchronously, before any await, so no sensor
+        //    callback can append to the stream while it is being finalized.
         if(estimateController){estimateController.abort();estimateController=null;}
-        clearInterval(tripTimerInterval);clearInterval(draftTimerInterval);
-        if(draftCheckpointInterval) clearInterval(draftCheckpointInterval);
+        clearInterval(tripTimerInterval);tripTimerInterval=null;
+        haltDraftWrites();
         if(motionHandler) window.removeEventListener('devicemotion',motionHandler);
+        motionHandler=null;
         if(geoWatchId!==null) navigator.geolocation.clearWatch(geoWatchId);
         geoWatchId=null;
-        if(wakeLock){try{await wakeLock.release();}catch(_){}wakeLock=null;}
+        if(wakeLock){try{wakeLock.release();}catch(_){}wakeLock=null;}
+
+        // 2. Show the finalizing state and yield a frame before the heavy work,
+        //    so the tap that ended the trip is visibly acknowledged.
+        const swipeContainer=document.getElementById('swipe-container');
+        const finishLabel=swipeContainer?.querySelector('.swipe-track-text');
+        const previousLabel=finishLabel?.textContent;
+        if(swipeContainer) swipeContainer.dataset.finalizing='1';
+        if(finishLabel) finishLabel.textContent='Сохраняем поездку…';
+        await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+
         const payload=pendingFinishedPayload || {session_id:activeSessionId,user_id:recordingOwnerId,car_id:recordingCarId,
             telemetry_stream:[...telemetryStream],raw_recording:rawRecording(endReason)};
         pendingFinishedPayload=payload;
-        await draftSaveChain.catch(()=>{});
+        // A checkpoint still writing must not outlive the finish path: wait for
+        // it, but never longer than SAVE_TIMEOUT_MS.
+        await withTimeout(draftInFlight, SAVE_TIMEOUT_MS, null);
 
         // Timeline sanitization: ensure timestamps strictly increasing, max dt <= 1.0s
         const MAX_DT_SEC = 1.0;
@@ -1851,21 +1926,26 @@
         }
 
         let localSaved=false, result=null;
-        try {await AutoXAKOfflineStore.savePendingTrip(payload);localSaved=true;}catch(error){console.warn('Trip local persistence failed:',error.name);}
+        // The local queue write is what makes the trip durable; the network call
+        // is a fast path that must never hold the interface hostage.
+        localSaved = await withTimeout(AutoXAKOfflineStore.savePendingTrip(payload).then(()=>true).catch(error=>{
+            console.warn('Trip local persistence failed:',error?.name);return false;}), SAVE_TIMEOUT_MS, false);
         if(navigator.onLine) {
             try {
                 const reply=await AutoXAKSession.fetchJSON('/api/v1/telemetry/session',{method:'POST',
-                    headers:{'Content-Type':'application/json',...AutoXAKSession.getAuthHeaders()},body:JSON.stringify(payload)},30000);
+                    headers:{'Content-Type':'application/json',...AutoXAKSession.getAuthHeaders()},body:JSON.stringify(payload)},FINISH_TIMEOUT_MS);
                 if(reply.response.ok) result=reply.data;
             }catch(_){}
         }
+        if(swipeContainer) delete swipeContainer.dataset.finalizing; // removes the attribute
+        if(finishLabel && previousLabel!==undefined) finishLabel.textContent=previousLabel;
         if(!localSaved && !result) {
             finishingTrip=false;
             window.alert('Поездка пока только в памяти этой вкладки: не удалось сохранить её на устройстве и сервере. Не закрывайте вкладку. Восстановите сеть или освободите место и повторите свайп.');
             return;
         }
         // Clear active draft now that trip is completed/queued
-        try { await AutoXAKOfflineStore.clearActiveTripDraft(); } catch(_) {}
+        await withTimeout(AutoXAKOfflineStore.clearActiveTripDraft(), SAVE_TIMEOUT_MS, null);
         if(releaseRecordingLock){releaseRecordingLock();releaseRecordingLock=null;}
         pendingFinishedPayload=null;
         if(result) {
@@ -1881,6 +1961,9 @@
             duration_seconds:(payload.raw_recording.ended_at_ms-payload.raw_recording.started_at_ms)/1000,
             distance_km:gpsSamples.length>1?liveDistanceKm:null},payload,!result);
         finishingTrip=false;
+        // A trip that only reached the local queue is uploaded now that the
+        // summary is on screen, instead of delaying the receipt.
+        if(!result && localSaved && navigator.onLine) AutoXAKOfflineStore.syncPendingTrips().catch(()=>{});
     }
 
     function saveTripDetailsLocally(sid, details, isOfflineTrip = false) {
@@ -1931,40 +2014,24 @@
             if (draft && draft.session_id && draft.user_id === currentUserId) {
                 const ageMs = Date.now() - Number(draft.created_at || 0);
                 if (ageMs < 12 * 3600000) { // draft less than 12 hours old
-                    // Restore trip state and transition back to In-Trip Safety HUD
-                    activeSessionId = draft.session_id;
-                    recordingOwnerId = draft.user_id;
-                    recordingCarId = draft.car_id || currentCarId;
-                    liveDistanceKm = Number(draft.distance_km) || 0;
-                    liveHarshStarts = Number(draft.harshAccelCount) || 0;
-                    liveHarshBrakes = Number(draft.harshBrakeCount) || 0;
-                    liveBumpsCount = Number(draft.bumpsCount) || 0;
-                    activeTripTimeSec = Number(draft.accumulatedActiveMs || 0) / 1000;
-                    lastWallMs = Date.now();
-                    telemetryStream = Array.isArray(draft.telemetry_stream) ? draft.telemetry_stream : [];
-                    gpsSamples = []; motionSamples = [];
-                    tripStartTime = Number(draft.startWallTime || Date.now());
-                    tripActive = true;
-
-                    // Show HUD
-                    document.getElementById('active-trip-screen').classList.add('active');
-                    document.getElementById('trip-timer-display').innerText =
-                        `${String(Math.floor(activeTripTimeSec/60)).padStart(2,'0')}:${String(Math.floor(activeTripTimeSec%60)).padStart(2,'0')}`;
-                    document.getElementById('trip-live-distance').innerText = formatDistance(liveDistanceKm);
-                    document.getElementById('trip-live-bumps').innerText = String(liveBumpsCount);
-
-                    // Resume sensor listeners & wake lock
+                    // Resume through the same start path as a fresh trip, so the
+                    // HUD clock, sensors and wake lock restart exactly once.
                     try {
                         const session = await AutoXAKSession.ensureAuthenticated();
                         currentUserId = session.userId;
                     } catch (_) {}
-                    if ('wakeLock' in navigator && (!wakeLock || wakeLock.released)) {
-                        try {
-                            const lock = await navigator.wakeLock.request('screen');
-                            if (tripActive && activeSessionId === draft.session_id) wakeLock = lock;
-                            else await lock.release();
-                        } catch (_) {}
-                    }
+                    await beginActiveTrip({
+                        sessionId: draft.session_id,
+                        ownerId: draft.user_id,
+                        carId: draft.car_id || currentCarId,
+                        startedAtMs: Number(draft.startWallTime || Date.now()),
+                        elapsedMs: Number(draft.accumulatedActiveMs || 0),
+                        stream: Array.isArray(draft.telemetry_stream) ? draft.telemetry_stream : [],
+                        distanceKm: draft.distance_km,
+                        bumpsCount: draft.bumpsCount,
+                        harshAccelCount: draft.harshAccelCount,
+                        harshBrakeCount: draft.harshBrakeCount
+                    });
                 }
             }
         } catch (_) {}
@@ -1978,93 +2045,6 @@
         } catch(error) {console.warn('Session initialization:',error.message);}
     });
 
-    
-        // === AUTOXAK CALL RESILIENCE & RECOVERY ===
-        (function() {
-            const ACTIVE_TRIP_KEY = 'autoxak_active_trip_checkpoint_v1';
-            let _hiddenAtMs = 0;
-
-            function saveActiveCheckpoint() {
-                try {
-                    if (typeof isRecording === 'undefined' || !isRecording) return;
-                    const snap = {
-                        ts: Date.now(),
-                        sessionId: typeof currentSessionId !== 'undefined' ? currentSessionId : null,
-                        tripStartTime: typeof tripStartTime !== 'undefined' ? tripStartTime : Date.now(),
-                        liveDistanceKm: typeof liveDistanceKm !== 'undefined' ? liveDistanceKm : 0,
-                        liveSavingsRub: typeof liveSavingsRub !== 'undefined' ? liveSavingsRub : 0,
-                        liveSavedLiters: typeof liveSavedLiters !== 'undefined' ? liveSavedLiters : 0,
-                        liveBumpsCount: typeof liveBumpsCount !== 'undefined' ? liveBumpsCount : 0,
-                        harshEventsCount: typeof harshEventsCount !== 'undefined' ? harshEventsCount : 0,
-                        bufferTail: (typeof telemetryBuffer !== 'undefined' && Array.isArray(telemetryBuffer))
-                            ? telemetryBuffer.slice(-600) : []
-                    };
-                    localStorage.setItem(ACTIVE_TRIP_KEY, JSON.stringify(snap));
-                } catch (e) {}
-            }
-
-            // Сохраняем чекпоинт каждые 2 секунды и мгновенно при входящем звонке / уходе в фон
-            setInterval(saveActiveCheckpoint, 2000);
-
-            document.addEventListener('visibilitychange', function() {
-                if (document.hidden) {
-                    _hiddenAtMs = Date.now();
-                    saveActiveCheckpoint();
-                } else if (_hiddenAtMs > 0) {
-                    const pauseMs = Date.now() - _hiddenAtMs;
-                    _hiddenAtMs = 0;
-                    // Сдвигаем стартовое время на длительность звонка, чтобы не было разрыва > 2с
-                    if (typeof isRecording !== 'undefined' && isRecording && typeof tripStartTime !== 'undefined' && pauseMs > 1500) {
-                        tripStartTime += pauseMs;
-                    }
-                    if (typeof requestWakeLock === 'function' && typeof isRecording !== 'undefined' && isRecording) {
-                        requestWakeLock();
-                    }
-                }
-            });
-
-            window.addEventListener('pagehide', saveActiveCheckpoint);
-
-            // Автовосстановление экрана поездки, если браузер выгрузил вкладку во время звонка
-            window.addEventListener('DOMContentLoaded', function() {
-                try {
-                    const raw = localStorage.getItem(ACTIVE_TRIP_KEY);
-                    if (!raw) return;
-                    const snap = JSON.parse(raw);
-                    if (!snap || (Date.now() - snap.ts) > 2 * 3600 * 1000) {
-                        localStorage.removeItem(ACTIVE_TRIP_KEY);
-                        return;
-                    }
-                    setTimeout(function() {
-                        if (typeof isRecording !== 'undefined' && !isRecording && typeof startTrip === 'function') {
-                            startTrip();
-                            if (typeof currentSessionId !== 'undefined' && snap.sessionId) currentSessionId = snap.sessionId;
-                            if (typeof liveDistanceKm !== 'undefined') liveDistanceKm = Number(snap.liveDistanceKm) || 0;
-                            if (typeof liveSavingsRub !== 'undefined') liveSavingsRub = Number(snap.liveSavingsRub) || 0;
-                            if (typeof liveSavedLiters !== 'undefined') liveSavedLiters = Number(snap.liveSavedLiters) || 0;
-                            if (typeof liveBumpsCount !== 'undefined') liveBumpsCount = Number(snap.liveBumpsCount) || 0;
-                            if (typeof harshEventsCount !== 'undefined') harshEventsCount = Number(snap.harshEventsCount) || 0;
-                            if (typeof telemetryBuffer !== 'undefined' && Array.isArray(snap.bufferTail) && snap.bufferTail.length) {
-                                telemetryBuffer = snap.bufferTail;
-                            }
-                        }
-                    }, 600);
-                } catch (e) {}
-            });
-
-            // Очищаем чекпоинт при штатном завершении поездки
-            const _origFetch = window.fetch;
-            window.fetch = async function(...args) {
-                const res = await _origFetch.apply(this, args);
-                try {
-                    const url = String(args[0] || '');
-                    if (url.includes('/api/v1/telemetry/session') && res.ok) {
-                        localStorage.removeItem(ACTIVE_TRIP_KEY);
-                    }
-                } catch (_) {}
-                return res;
-            };
-        })();
 
     </script>
 </body>

@@ -127,7 +127,9 @@ const base = process.env.AUTOXAK_BASE_URL || 'http://127.0.0.1:8000';
         await page.evaluate(()=>updateLiveEstimate());
         const sampled=(await bounded).postDataJSON();
         assert(sampled.telemetry_stream.length<=6000);
-        assert(sampled.sampling_stride>1);
+        // The preview is a bounded tail window: the rest of the trip is never
+        // serialised on the 1 Hz HUD path.
+        assert(sampled.telemetry_stream.length<=3000);
         assert.equal(await page.evaluate(()=>telemetryStream.length),6500);
         assert.equal(sampled.telemetry_stream.at(-1).t,await page.evaluate(()=>telemetryStream.at(-1).t));
         await page.evaluate(()=>finishActiveTrip());
