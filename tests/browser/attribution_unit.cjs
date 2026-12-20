@@ -149,7 +149,7 @@ test('guest and register privacy notices are informational, not blocking consent
     assert.match(indexSource, /299 ₽\/мес\./);
     assert.match(indexSource, /2 490 ₽\/год/);
     assert.doesNotMatch(indexSource, /199\s*₽/);
-    assert.match(indexSource, /Расчётная экономия на топливе/);
+    assert.match(indexSource, /Расчётная разница затрат на топливо/);
 });
 
 test('stale status cannot expose sharing or reopen an offer on another or closed summary', async () => {
