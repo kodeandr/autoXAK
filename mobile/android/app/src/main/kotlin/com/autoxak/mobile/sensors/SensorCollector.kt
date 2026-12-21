@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
 import kotlin.math.PI
@@ -42,7 +43,9 @@ class SensorCollector(
     private val motionBuffer = mutableListOf<Map<String, Any?>>()
     private val telemetryBuffer = mutableListOf<Map<String, Any?>>()
 
-    private val tripStartRealtime = System.nanoTime() / 1_000_000  // ms
+    private var tripStartRealtimeNanos = 0L
+    private var previousAccelerometerNanos: Long? = null
+    private var latestGyroscope: DoubleArray? = null
     private var tripStartWallClockMs = System.currentTimeMillis()
     private var lastFlushMs = System.currentTimeMillis()
     private var lastGpsUpdateMs = 0L
@@ -55,13 +58,19 @@ class SensorCollector(
             Log.d(TAG, "Already recording")
             return
         }
+        tripStartRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        tripStartWallClockMs = System.currentTimeMillis()
+        previousAccelerometerNanos = null
+        latestGyroscope = null
+        lastGpsUpdateMs = 0L
+        lastFlushMs = tripStartWallClockMs
         isRecording = true
 
         Log.d(TAG, "Starting sensor collection at 50 Hz (IMU) + 1 Hz (GPS)")
 
         // IMU: 50 Hz = 20,000 µs
-        sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_FASTEST)
-        sensorManager.registerListener(this, gyroscope, SensorManager.SENSOR_DELAY_FASTEST)
+        sensorManager.registerListener(this, accelerometer, 20_000, handler)
+        sensorManager.registerListener(this, gyroscope, 20_000, handler)
 
         // GPS: request updates every 1000 ms
         try {
@@ -109,14 +118,15 @@ class SensorCollector(
         handler.removeCallbacksAndMessages(null)
 
         // Final flush
-        flush()
+        flush(isFinal = true)
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!isRecording) return
 
-        val realtimeMs = System.nanoTime() / 1_000_000
-        val wallClockMs = System.currentTimeMillis()
+        if (event.timestamp < tripStartRealtimeNanos) return
+        val elapsedMs = (event.timestamp - tripStartRealtimeNanos) / 1_000_000.0
+        val wallClockMs = tripStartWallClockMs + elapsedMs.toLong()
 
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
@@ -125,14 +135,22 @@ class SensorCollector(
                 val ay = event.values[1]
                 val az = event.values[2]
 
+                val previous = previousAccelerometerNanos
+                if (previous != null && event.timestamp <= previous) return
+                val intervalMs = previous?.let { (event.timestamp - it) / 1_000_000.0 }
+                previousAccelerometerNanos = event.timestamp
+                val gyro = latestGyroscope
                 val motionPoint = mapOf(
                     "timestamp_ms" to wallClockMs,
-                    "event_timestamp_ms" to (realtimeMs - tripStartRealtime),
+                    "event_timestamp_ms" to elapsedMs,
                     "ax" to ax,
                     "ay" to ay,
                     "az" to az,
                     "acceleration_includes_gravity" to true,
-                    "interval_ms" to 20.0  // 50 Hz nominal
+                    "interval_ms" to intervalMs,
+                    "gx" to gyro?.get(0),
+                    "gy" to gyro?.get(1),
+                    "gz" to gyro?.get(2)
                 )
                 motionBuffer.add(motionPoint)
             }
@@ -144,14 +162,7 @@ class SensorCollector(
                 val gy = event.values[1] * rad2deg
                 val gz = event.values[2] * rad2deg
 
-                // Merge with last acceleration if available
-                if (motionBuffer.isNotEmpty()) {
-                    val last = motionBuffer.last().toMutableMap()
-                    last["gx"] = gx
-                    last["gy"] = gy
-                    last["gz"] = gz
-                    motionBuffer[motionBuffer.size - 1] = last
-                }
+                latestGyroscope = doubleArrayOf(gx, gy, gz)
             }
         }
 
@@ -165,11 +176,10 @@ class SensorCollector(
     override fun onLocationChanged(location: Location) {
         if (!isRecording) return
 
-        val now = System.currentTimeMillis()
+        if (location.elapsedRealtimeNanos < tripStartRealtimeNanos) return
+        val now = location.time
         if (now - lastGpsUpdateMs < GPS_INTERVAL_MS) return  // Rate limit to 1 Hz
         lastGpsUpdateMs = now
-
-        Log.d(TAG, "GPS: ${location.latitude}, ${location.longitude}, accuracy=${location.accuracy}")
 
         val gpsPoint = mapOf<String, Any?>(
             "timestamp_ms" to now,
@@ -203,8 +213,8 @@ class SensorCollector(
     @Deprecated("Deprecated in Android 11, use onLocationChanged only")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
-    private fun flush() {
-        if (gpsBuffer.isEmpty() && motionBuffer.isEmpty()) return
+    private fun flush(isFinal: Boolean = false) {
+        if (!isFinal && gpsBuffer.isEmpty() && motionBuffer.isEmpty()) return
 
         Log.d(TAG, "Flushing: ${gpsBuffer.size} GPS, ${motionBuffer.size} motion")
 
@@ -212,7 +222,9 @@ class SensorCollector(
             "gps" to gpsBuffer.toList(),
             "motion" to motionBuffer.toList(),
             "telemetry" to telemetryBuffer.toList(),
-            "batchTimestampMs" to System.currentTimeMillis()
+            "batchTimestampMs" to System.currentTimeMillis(),
+            "session_id" to sessionId,
+            "is_final" to isFinal
         )
 
         gpsBuffer.clear()
@@ -220,10 +232,8 @@ class SensorCollector(
         telemetryBuffer.clear()
         lastFlushMs = System.currentTimeMillis()
 
-        // Dispatch on main thread for EventChannel compatibility
-        handler.post {
-            onEventBatch(event)
-        }
+        // Registration, callbacks, flushes and service lifecycle all use the main looper.
+        onEventBatch(event)
     }
 
     private fun schedulePeriodicFlush() {

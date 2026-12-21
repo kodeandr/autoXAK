@@ -5,6 +5,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var sensorStreamManager: SensorStreamManager?
   private var pendingStart = false
+  private var pendingSessionId: String?
 
   override func application(
     _ application: UIApplication,
@@ -26,15 +27,23 @@ import UIKit
     methodChannel.setMethodCallHandler { [weak self] (call, result) in
       switch call.method {
       case "startRecording":
-        self?.pendingStart = true
+        guard let self = self,
+              let sessionId = (call.arguments as? [String: Any])?["sessionId"] as? String,
+              !sessionId.isEmpty else {
+          result(FlutterError(code: "invalid_session", message: "sessionId required", details: nil))
+          return
+        }
+        self.pendingSessionId = sessionId
+        self.pendingStart = true
         // SensorStreamManager is created when onListen fires;
         // if already listening, start it immediately.
-        if let manager = self?.sensorStreamManager {
-          manager.start()
+        if let manager = self.sensorStreamManager {
+          manager.start(sessionId: sessionId)
         }
         result(nil)
       case "stopRecording":
         self?.pendingStart = false
+        self?.pendingSessionId = nil
         self?.sensorStreamManager?.stop()
         // Keep the manager so the stream stays open;
         // a new start() re-arms it cleanly.
@@ -60,19 +69,21 @@ import UIKit
     // If a previous manager exists, stop it cleanly before replacing
     sensorStreamManager?.stop()
 
-    let manager = SensorStreamManager(eventSink: { [weak self] event in
-      // Always dispatch eventSink calls onto the main thread
-      DispatchQueue.main.async {
-        eventSink(event)
-      }
-    })
+    let manager = SensorStreamManager(eventSink: eventSink)
     self.sensorStreamManager = manager
 
     // If startRecording was already called before onListen fired, start immediately
-    if pendingStart {
-      manager.start()
+    if pendingStart, let sessionId = pendingSessionId {
+      manager.start(sessionId: sessionId)
     }
     return manager
+  }
+
+  func cancelSensorStream() {
+    pendingStart = false
+    pendingSessionId = nil
+    sensorStreamManager?.stop()
+    sensorStreamManager = nil
   }
 }
 
@@ -89,7 +100,7 @@ class SensorEventStreamHandler: NSObject, FlutterStreamHandler {
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
-    appDelegate?.sensorStreamManager?.stop()
+    appDelegate?.cancelSensorStream()
     return nil
   }
 }

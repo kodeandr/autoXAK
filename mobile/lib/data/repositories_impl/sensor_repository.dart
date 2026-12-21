@@ -1,63 +1,113 @@
-/// Sensor repository: bridges native sensor events to domain models
-/// and writes to in-memory buffers with SQLite flush
+/// Native batches are ingested in order, including the final stop batch.
 library;
 
 import 'dart:async';
 
-import '../datasources/local/app_database.dart';
 import '../../infrastructure/native/sensor_bridge.dart';
 import '../services/telemetry_buffer.dart';
 
 class SensorRepository {
   final SensorBridge _bridge;
-  // ignore: unused_field
-  final AppDatabase _db; // reserved for live trip checkpoint updates (M3)
   final TelemetryBuffer _buffer;
-
+  final void Function(SensorEvent event)? onEvent;
+  final void Function(Object error)? onError;
+  final Duration finalBatchTimeout;
   StreamSubscription<SensorEvent>? _subscription;
+  Future<void> _queue = Future.value();
+  Future<void>? _stopping;
+  Completer<void>? _finalBatch;
+  String? _sessionId;
+  bool _accepting = false;
 
   SensorRepository({
     required SensorBridge bridge,
-    required AppDatabase db,
     required TelemetryBuffer buffer,
-  })  : _bridge = bridge,
-        _db = db,
-        _buffer = buffer;
+    this.onEvent,
+    this.onError,
+    this.finalBatchTimeout = const Duration(seconds: 2),
+  }) : _bridge = bridge,
+       _buffer = buffer;
 
-  /// Start listening to native sensor stream and feeding the buffer
   Future<void> startListening(String sessionId) async {
-    await _bridge.startRecording(sessionId: sessionId);
+    if (_subscription != null) throw StateError('Already listening');
+    _sessionId = sessionId;
+    _finalBatch = Completer<void>();
+    _accepting = true;
     _subscription = _bridge.sensorEventStream.listen(
-      (event) => _handleEvent(sessionId, event),
-      onError: (e) => print('Sensor stream error: $e'),
-      cancelOnError: false,
+      (event) {
+        unawaited(
+          _ingest(event).catchError((Object e) {
+            onError?.call(e);
+          }),
+        );
+      },
+      onError: (Object error) {
+        onError?.call(error);
+      },
     );
+    try {
+      await _bridge.startRecording(sessionId: sessionId);
+      _buffer.startFlushTimer(sessionId);
+    } catch (_) {
+      // Native startup can partially succeed. Drain what it emitted before
+      // releasing the subscription; leave durable data available for recovery.
+      try {
+        await stopListening();
+      } catch (_) {
+        /* Retain the original error. */
+      }
+      rethrow;
+    }
   }
 
-  /// Stop listening to native sensor events
-  Future<void> stopListening() async {
+  Future<void> _ingest(SensorEvent event) {
+    if (!_accepting || event.sessionId != _sessionId) return Future.value();
+    final operation = _queue.then((_) async {
+      await _buffer.addBatch(
+        _sessionId!,
+        gps: event.gpsPoints,
+        motion: event.motionPoints,
+        telemetry: event.telemetryPoints,
+      );
+      onEvent?.call(event);
+    });
+    _queue = operation.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {},
+    );
+    // Complete on receipt, not after persistence: stop awaits the write queue too.
+    if (event.isFinal && !_finalBatch!.isCompleted) _finalBatch!.complete();
+    return operation;
+  }
+
+  /// Used by the dev-only simulator; it takes exactly the native ingestion path.
+  Future<void> injectEvent(SensorEvent event) => _ingest(event);
+
+  Future<void> stopListening() => _stopping ??= _stop().whenComplete(() {
+    _stopping = null;
+  });
+
+  Future<void> _stop() async {
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+    _buffer.stopFlushTimer();
+    await _bridge.stopRecording();
+    await _finalBatch!.future.timeout(finalBatchTimeout, onTimeout: () {});
+    _accepting = false;
+    await _queue;
+    await _buffer.flush(sessionId);
+    await _buffer.drained;
     await _subscription?.cancel();
     _subscription = null;
-    await _bridge.stopRecording();
+    _sessionId = null;
   }
 
-  Future<void> _handleEvent(String sessionId, SensorEvent event) async {
-    for (final p in event.motionPoints) {
-      await _buffer.addMotionPoint(sessionId, p);
-    }
-    for (final p in event.gpsPoints) {
-      await _buffer.addGpsPoint(sessionId, p);
-    }
-    for (final p in event.telemetryPoints) {
-      await _buffer.addTelemetryPoint(sessionId, p);
-    }
-  }
-
-  /// Get current recording status from native layer
   Future<Map<String, dynamic>> getStatus() => _bridge.getStatus();
 
   void dispose() {
-    _subscription?.cancel();
+    _buffer.stopFlushTimer();
+    _accepting = false;
+    unawaited(_subscription?.cancel());
     _bridge.dispose();
   }
 }

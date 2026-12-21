@@ -1,128 +1,503 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile/presentation/pages/active_trip_page.dart';
+import 'package:mobile/data/datasources/local/app_database.dart';
+import 'package:mobile/data/datasources/remote/recordings_api.dart';
+import 'package:mobile/data/services/offline_sync_engine.dart';
+import 'package:mobile/domain/models/auth_session.dart';
 import 'package:mobile/presentation/pages/trip_summary_page.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
+import 'package:mobile/providers/auth_provider.dart';
+import 'package:mobile/providers/database_provider.dart';
+import 'package:mobile/providers/recovery_provider.dart';
+import 'package:mobile/providers/sync_provider.dart';
+
+class _FakeAuthNotifier extends AuthNotifier {
+  @override
+  Future<AuthSession?> build() async {
+    return AuthSession(
+      userId: 'owner',
+      token: 'token',
+      name: 'Owner',
+      carId: 'car',
+      isGuest: false,
+    );
+  }
+}
+
+/// Exactly the keys `ExtendedTripCalculationResult` (app/main.py:84) sends.
+const _serverResultJson = {
+  'session_id': 'stored-session',
+  'duration_seconds': 1265.0,
+  'distance_km': 12.4,
+  'oil_wear_percent': 0.7,
+  'cost_savings_rub': 87.35,
+  'status': 'PROCESSED',
+  'fuel_saved_liters': 1.21,
+  'fuel_saved_rub': 87.35,
+  'oil_saved_rub': 0.0,
+  'range_bonus_km': 14.2,
+  'autonomy_days_extended': null,
+  'smooth_score': 82,
+  'road_anomalies_count': 3,
+  'throttle_hunting_detected': false,
+  'harsh_accel_count': 2,
+  'harsh_brake_count': 4,
+  'traffic_jam_seconds': 300.0,
+  'rush_cost_rub': 11.0,
+  'base_potential_rub': 98.0,
+  'metrics': null,
+};
+
+PendingTripRow _row({
+  required String status,
+  String? serverResult,
+  String? lastError,
+}) => PendingTripRow(
+  sessionId: 'stored-session',
+  userId: 'owner',
+  carId: 'car',
+  startedAtMs: 1000000,
+  endedAtMs: 1061000,
+  createdAt: 1061000,
+  endReason: 'user',
+  status: status,
+  uploadAttempts: 0,
+  lastError: lastError,
+  serverResult: serverResult,
+);
+
+/// An engine with no database, no HTTP and no timers: only its `changes`
+/// stream is exercised, which is exactly the contract the page subscribes to.
+class _FakeSyncEngine extends OfflineSyncEngine {
+  _FakeSyncEngine()
+    : super(
+        db: AppDatabase(customDbPath: ':memory:'),
+        userId: 'owner',
+        token: 'token',
+        apiV2: RecordingsApiV2(Dio()),
+        apiV1: RecordingsApiV1(Dio()),
+      );
+
+  @override
+  Future<void> retryTrip(String sessionId) async {}
+}
+
+class _DelayedSyncEngine extends _FakeSyncEngine {
+  final started = Completer<void>();
+  final finish = Completer<void>();
+
+  @override
+  Future<void> retryTrip(String sessionId) async {
+    started.complete();
+    await finish.future;
+  }
+}
+
+Widget _build(PendingTripRow row) {
+  return ProviderScope(
+    overrides: [
+      authProvider.overrideWith(_FakeAuthNotifier.new),
+      localTripProvider('stored-session').overrideWith((ref) async => row),
+      // No engine in a widget test: the automatic attempt must degrade to
+      // "nothing happened" and leave the honest pending state in place.
+      offlineSyncEngineProvider.overrideWith((ref) async => null),
+      retryQueuedTripProvider.overrideWith((ref) => (self, sessionId) async {}),
+    ],
+    child: MaterialApp(
+      theme: AppTheme.buildTheme(),
+      home: const TripSummaryPage(sessionId: 'stored-session'),
+    ),
+  );
+}
 
 void main() {
   group('TripSummaryPage', () {
-    Widget buildWithMetrics(TripMetrics metrics) {
-      return ProviderScope(
+    testWidgets('leaving during retry does not access a disposed WidgetRef', (
+      tester,
+    ) async {
+      final engine = _DelayedSyncEngine();
+      final container = ProviderContainer(
         overrides: [
-          tripMetricsProvider.overrideWith(
-            () => _FakeTripMetricsNotifier(metrics),
-          ),
+          authProvider.overrideWith(_FakeAuthNotifier.new),
+          localTripProvider('stored-session')
+              .overrideWith((ref) async => _row(status: 'FAILED_PERMANENT')),
+          offlineSyncEngineProvider.overrideWith((ref) async => engine),
         ],
-        child: MaterialApp(
-          theme: AppTheme.buildTheme(),
-          home: const TripSummaryPage(),
+      );
+      addTearDown(() {
+        container.dispose();
+        engine.dispose();
+      });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
         ),
       );
-    }
-
-    testWidgets('Renders synced server result — savings badge and amount',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 600,
-        distanceKm: 5.2,
-        estimatedSavingsRub: 48.75,
-        bumpCount: 1,
-        smoothnessScore: 92.0,
-        gpsLocked: true,
-        internetOnline: true,
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('trip-summary-retry')));
+      await tester.pump();
+      await engine.started.future;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: SizedBox()),
+        ),
       );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
+      engine.finish.complete();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+    testWidgets('renders the real synced server metrics', (tester) async {
+      await tester.pumpWidget(
+        _build(_row(status: 'SYNCED', serverResult: _encode())),
+      );
       await tester.pumpAndSettle();
 
-      // Online mode: shows "Выгода сохранена"
       expect(find.text('Выгода сохранена'), findsOneWidget);
-      expect(find.text('48.75 ₽'), findsOneWidget);
-
-      // Should NOT show offline banner
-      expect(find.text('Нет подключения. Данные сохранены и будут синхронизированы автоматически.'),
-          findsNothing);
+      // cost_savings_rub
+      expect(find.text('+87.35 ₽'), findsOneWidget);
+      // smooth_score / 100
+      expect(find.text('82/100'), findsOneWidget);
+      // harsh_accel_count / harsh_brake_count
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text('4'), findsOneWidget);
+      // traffic_jam_seconds → minutes
+      expect(find.text('5 мин'), findsOneWidget);
+      // distance_km / duration_seconds
+      expect(find.text('12.4 км'), findsOneWidget);
+      expect(find.text('21 мин'), findsOneWidget);
+      // The primary CTA lives below the (lazily built) scrollable result.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('trip-summary-home')),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('trip-summary-home')), findsOneWidget);
     });
 
-    testWidgets('Renders offline queued confirmation message when offline',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 300,
-        distanceKm: 2.1,
-        estimatedSavingsRub: 22.40,
-        bumpCount: 3,
-        smoothnessScore: 71.0,
-        gpsLocked: true,
-        internetOnline: false, // Offline
+    testWidgets('missing server metrics stay «нет данных», never 0', (
+      tester,
+    ) async {
+      // A result that only carries the session id: nothing else was sent.
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult: '{"session_id":"stored-session"}',
+          ),
+        ),
       );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
       await tester.pumpAndSettle();
 
-      // Offline mode: shows "Ожидает синхронизации"
-      expect(find.text('Ожидает синхронизации'), findsOneWidget);
+      // No `cost_savings_rub` means no credited benefit: the trip is saved,
+      // but the page must not claim a saving the server never calculated.
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Поездка сохранена'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
+      expect(find.text('+0.00 ₽'), findsNothing);
+      expect(find.text('0/100'), findsNothing);
+      expect(find.text('нет данных'), findsWidgets);
+    });
 
-      // Shows offline banner
+    testWidgets('RECORDED never shows «Выгода сохранена», even with a number', (
+      tester,
+    ) async {
+      // `RECORDED` = stored on the server, no monetary calculation
+      // (`insufficient_observations`). A stray figure must not promote it.
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"RECORDED",'
+                '"cost_savings_rub":12.5,"distance_km":4.2}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Поездка сохранена'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
+      expect(find.text('+12.50 ₽'), findsNothing);
+      // The trip's own metrics are still the server's own numbers.
+      expect(find.text('4.2 км'), findsOneWidget);
+    });
+
+    testWidgets('PROCESSED with a calculated saving credits it', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"PROCESSED",'
+                '"cost_savings_rub":31.2}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('+31.20 ₽'), findsOneWidget);
+      expect(find.text('Недостаточно данных для расчёта'), findsNothing);
+    });
+
+    testWidgets('PENDING shows the honest on-device state, never a credit', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_build(_row(status: 'PENDING')));
+      await tester.pumpAndSettle();
+
       expect(
-          find.text(
-              'Нет подключения. Данные сохранены и будут синхронизированы автоматически.'),
-          findsOneWidget);
+        find.text('Поездка сохранена на устройстве — ожидает отправки'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Экономия ещё не рассчитана и не зачислена'),
+        findsOneWidget,
+      );
+      expect(find.text('Время поездки: 01:01'), findsOneWidget);
+      expect(find.text('stored-session'), findsOneWidget);
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Забрать в копилку'), findsNothing);
     });
 
-    testWidgets('Displays distance and smoothness stats',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 1800,
-        distanceKm: 15.3,
-        estimatedSavingsRub: 150.00,
-        bumpCount: 0,
-        smoothnessScore: 100.0,
-        gpsLocked: true,
-        internetOnline: true,
+    testWidgets('PENDING with an engine behind it transitions to the result', (
+      tester,
+    ) async {
+      var synced = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            // The provider re-reads the row: PENDING first, SYNCED after the
+            // automatic attempt — exactly the transition the page must show.
+            localTripProvider('stored-session').overrideWith((ref) async {
+              return synced
+                  ? _row(
+                      status: 'SYNCED',
+                      serverResult: '{"session_id":"stored-session","cost_savings_rub":10.5}',
+                    )
+                  : _row(status: 'PENDING');
+            }),
+            offlineSyncEngineProvider.overrideWith((ref) async => null),
+            retryQueuedTripProvider.overrideWith(
+              (ref) => (self, sessionId) async {},
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
       );
+      await tester.pumpAndSettle();
+      expect(find.text('Выгода сохранена'), findsNothing);
 
-      await tester.pumpWidget(buildWithMetrics(metrics));
+      // Simulate the engine finishing, then the page's refresh.
+      synced = true;
+      final element = tester.element(find.byType(TripSummaryPage));
+      ProviderScope.containerOf(element)
+          .invalidate(localTripProvider('stored-session'));
       await tester.pumpAndSettle();
 
-      // Stats grid should contain distance
-      expect(find.textContaining('15.30 км'), findsOneWidget);
-
-      // Smoothness bar should show 100/100
-      expect(find.textContaining('100/100'), findsOneWidget);
-
-      // Collect to piggy bank button
-      expect(find.text('Забрать в копилку'), findsOneWidget);
+      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('+10.50 ₽'), findsOneWidget);
     });
 
-    testWidgets('Smoothness bar uses red color below 50',
-        (WidgetTester tester) async {
-      final metrics = TripMetrics(
-        elapsedSeconds: 120,
-        distanceKm: 0.5,
-        estimatedSavingsRub: 5.00,
-        bumpCount: 10,
-        smoothnessScore: 30.0,
-        gpsLocked: true,
-        internetOnline: true,
+    testWidgets('FAILED_PERMANENT shows the Russian reason and retry', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'FAILED_PERMANENT',
+            lastError: 'Отправка сессии отклонена сервером: 422',
+          ),
+        ),
       );
-
-      await tester.pumpWidget(buildWithMetrics(metrics));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('30/100'), findsOneWidget);
+      expect(
+        find.text('Отправка сессии отклонена сервером: 422'),
+        findsOneWidget,
+      );
+      expect(find.text('Повторить отправку'), findsOneWidget);
+      expect(find.text('На главный экран'), findsOneWidget);
+      expect(find.text('Выгода сохранена'), findsNothing);
+    });
 
-      // LinearProgressIndicator should be present
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    testWidgets('a double-tap on «Повторить отправку» starts one retry only', (
+      tester,
+    ) async {
+      final retried = <String>[];
+      final gate = Completer<void>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            localTripProvider('stored-session').overrideWith(
+              (ref) async =>
+                  _row(status: 'FAILED_PERMANENT', lastError: 'HTTP 500'),
+            ),
+            offlineSyncEngineProvider.overrideWith((ref) async => null),
+            retryQueuedTripProvider.overrideWith(
+              (ref) => (self, sessionId) async {
+                retried.add(sessionId);
+                await gate.future;
+              },
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final button = find.byKey(const Key('trip-summary-retry'));
+      await tester.ensureVisible(button);
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pump();
+      // The in-flight send disables the button, so a second tap is a no-op.
+      expect(tester.widget<OutlinedButton>(button).onPressed, isNull);
+      await tester.tap(button, warnIfMissed: false);
+      await tester.pump();
+
+      expect(retried, ['stored-session']);
+      gate.complete();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('an engine `changes` event refreshes the page in place', (
+      tester,
+    ) async {
+      // A real engine would open SQLite, whose timers deadlock the widget
+      // test's fake clock. The `changes` contract is what matters here.
+      final engine = _FakeSyncEngine();
+      addTearDown(engine.dispose);
+
+      var synced = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_FakeAuthNotifier.new),
+            // No SQLite in a widget test: its timers collide with the fake
+            // clock. The read-back is only a courtesy on top of `changes`.
+            appDatabaseProvider.overrideWith(
+              (ref) async => throw StateError('no database in a widget test'),
+            ),
+            localTripProvider('stored-session').overrideWith((ref) async {
+              return synced
+                  ? _row(
+                      status: 'SYNCED',
+                      serverResult:
+                          '{"session_id":"stored-session",'
+                          '"status":"PROCESSED","cost_savings_rub":7.0}',
+                    )
+                  : _row(status: 'PENDING');
+            }),
+            offlineSyncEngineProvider.overrideWith((ref) async => engine),
+            retryQueuedTripProvider.overrideWith(
+              (ref) => (self, sessionId) async {},
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'stored-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Поездка сохранена на устройстве — ожидает отправки'),
+        findsOneWidget,
+      );
+
+      // The background drain finishes on its own — nothing on this page
+      // asked for it. Only the engine's `changes` event can refresh the view.
+      synced = true;
+      engine.emitChangeForTest('stored-session');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Поездка сохранена на устройстве — ожидает отправки'),
+        findsNothing,
+      );
+      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('+7.00 ₽'), findsOneWidget);
+    });
+
+    testWidgets('a missing trip cannot display stale live metrics', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Поездка не найдена'), findsOneWidget);
+      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('На главный экран'), findsOneWidget);
+    });
+
+    testWidgets('another owner sees no summary for an inaccessible session', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localTripProvider('foreign-session')
+                .overrideWith((ref) async => null),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.buildTheme(),
+            home: const TripSummaryPage(sessionId: 'foreign-session'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Поездка не найдена'), findsOneWidget);
+      expect(find.text('foreign-session'), findsNothing);
     });
   });
 }
 
-class _FakeTripMetricsNotifier extends TripMetricsNotifier {
-  final TripMetrics _initialMetrics;
-  _FakeTripMetricsNotifier(this._initialMetrics);
-
-  @override
-  TripMetrics build() => _initialMetrics;
+String _encode() {
+  // Hand-written JSON keeps the test independent of jsonEncode formatting.
+  final buffer = StringBuffer('{');
+  var first = true;
+  for (final entry in _serverResultJson.entries) {
+    if (!first) buffer.write(',');
+    first = false;
+    buffer.write('"${entry.key}":');
+    final value = entry.value;
+    buffer.write(
+      value == null
+          ? 'null'
+          : value is String
+          ? '"$value"'
+          : value is bool
+          ? '$value'
+          : '$value',
+    );
+  }
+  buffer.write('}');
+  return buffer.toString();
 }
-

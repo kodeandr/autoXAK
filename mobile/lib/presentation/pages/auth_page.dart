@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+
+import '../widgets/privacy_policy_link.dart';
 import '../widgets/theme.dart';
+import '../../domain/models/auth_exception.dart';
 import '../../providers/auth_provider.dart';
 
 /// Auth Screen — Welcome / Login / Register
@@ -17,8 +22,11 @@ class _AuthPageState extends ConsumerState<AuthPage> {
   late TextEditingController _passCtrl;
   String _mode = 'welcome'; // 'welcome', 'login', 'register'
   String? _error;
-  DateTime? _lockedUntil;
   bool _loading = false;
+
+  /// Seconds left before the backend accepts another login attempt.
+  int _retryAfterSeconds = 0;
+  Timer? _countdown;
 
   @override
   void initState() {
@@ -29,12 +37,14 @@ class _AuthPageState extends ConsumerState<AuthPage> {
 
   @override
   void dispose() {
+    _countdown?.cancel();
     _loginCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
 
   void _setMode(String m) {
+    if (_loading) return;
     setState(() {
       _mode = m;
       _error = null;
@@ -43,25 +53,72 @@ class _AuthPageState extends ConsumerState<AuthPage> {
     });
   }
 
+  /// Start the real `Retry-After` countdown and re-enable the button at 0.
+  void _startLockout(int seconds) {
+    _countdown?.cancel();
+    setState(() {
+      _retryAfterSeconds = seconds;
+      _error = _rateLimitMessage(seconds);
+    });
+    if (seconds <= 0) return;
+
+    _countdown = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        _retryAfterSeconds--;
+        _error = _retryAfterSeconds > 0
+            ? _rateLimitMessage(_retryAfterSeconds)
+            : null;
+        if (_retryAfterSeconds <= 0) timer.cancel();
+      });
+    });
+  }
+
+  String _rateLimitMessage(int seconds) =>
+      'Слишком много попыток. Повторите через $seconds с';
+
+  /// Show a typed auth failure; a 429 uses the backend's exact wait time.
+  void _showAuthError(Object error) {
+    if (error is AuthException) {
+      if (error.isRateLimited) {
+        final seconds = error.retryAfterSeconds;
+        if (seconds != null) {
+          _startLockout(seconds);
+        } else {
+          setState(() => _error = error.message);
+        }
+        return;
+      }
+      setState(() => _error = error.message);
+      return;
+    }
+    setState(() => _error = 'Не удалось выполнить вход');
+  }
+
   Future<void> _continueAsGuest() async {
+    if (_loading) return;
     final authNotifier = ref.read(authProvider.notifier);
     setState(() => _loading = true);
     try {
       await authNotifier.continueAsGuest();
-      if (mounted && ref.read(authProvider).maybeWhen(
-            data: (s) => s != null,
-            orElse: () => false,
-          )) {
+      if (mounted &&
+          ref
+              .read(authProvider)
+              .maybeWhen(data: (s) => s != null, orElse: () => false)) {
         context.go('/');
       }
     } catch (e) {
-      setState(() => _error = 'Не удалось продолжить как гость');
+      if (mounted) _showAuthError(e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _submit(String mode) async {
+    if (_loading) return;
     final loginErr = RegExp(r'^[a-zA-Z]{5,15}$').hasMatch(_loginCtrl.text)
         ? null
         : 'Используйте 5–15 латинских букв';
@@ -71,16 +128,12 @@ class _AuthPageState extends ConsumerState<AuthPage> {
 
     if (loginErr != null || passErr != null) {
       setState(
-          () => _error = [loginErr, passErr].whereType<String>().join('; '));
+        () => _error = [loginErr, passErr].whereType<String>().join('; '),
+      );
       return;
     }
 
-    if (mode == 'login' && _lockedUntil != null && DateTime.now().isBefore(_lockedUntil!)) {
-      setState(() =>
-          _error =
-              'Слишком много попыток. Попробуйте позже (${_lockedUntil!.difference(DateTime.now()).inSeconds}с)');
-      return;
-    }
+    if (_retryAfterSeconds > 0) return;
 
     setState(() {
       _loading = true;
@@ -90,36 +143,37 @@ class _AuthPageState extends ConsumerState<AuthPage> {
     final authNotifier = ref.read(authProvider.notifier);
     try {
       if (mode == 'register') {
-        await authNotifier.register(login: _loginCtrl.text, password: _passCtrl.text);
+        await authNotifier.register(
+          login: _loginCtrl.text,
+          password: _passCtrl.text,
+        );
       } else {
-        await authNotifier.login(login: _loginCtrl.text, password: _passCtrl.text);
+        await authNotifier.login(
+          login: _loginCtrl.text,
+          password: _passCtrl.text,
+        );
       }
 
-      if (mounted && ref.read(authProvider).maybeWhen(
-            data: (s) => s != null,
-            orElse: () => false,
-          )) {
+      if (mounted &&
+          ref
+              .read(authProvider)
+              .maybeWhen(data: (s) => s != null, orElse: () => false)) {
         context.go('/');
       }
     } catch (e) {
-      final msg = e.toString();
-      if (msg.contains('429')) {
-        setState(() {
-          _lockedUntil = DateTime.now().add(Duration(seconds: 300));
-          _error = 'Слишком много попыток. Повторите позже';
-        });
-      } else if (msg.contains('409')) {
-        setState(() => _error = 'Этот логин уже занят');
-      } else {
-        setState(() => _error = 'Не удалось выполнить вход');
-      }
+      if (mounted) _showAuthError(e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
+  bool get _submitDisabled => _loading || _retryAfterSeconds > 0;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_loading, child: _buildContent(context));
+
+  Widget _buildContent(BuildContext context) {
     if (_mode == 'welcome') {
       return Scaffold(
         backgroundColor: AppTheme.colorBgRoot,
@@ -160,7 +214,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: _continueAsGuest,
+                    onPressed: _loading ? null : _continueAsGuest,
                     child: Text('Начать как гость'),
                   ),
                 ),
@@ -168,7 +222,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton(
-                    onPressed: () => _setMode('login'),
+                    onPressed: _loading ? null : () => _setMode('login'),
                     child: Text('Вход'),
                   ),
                 ),
@@ -176,10 +230,12 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton(
-                    onPressed: () => _setMode('register'),
+                    onPressed: _loading ? null : () => _setMode('register'),
                     child: Text('Регистрация'),
                   ),
                 ),
+                SizedBox(height: 24),
+                const PrivacyPolicyLink(showFootnote: true),
               ],
             ),
           ),
@@ -193,7 +249,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
       appBar: AppBar(
         leading: IconButton(
           icon: Icon(Icons.arrow_back),
-          onPressed: () => _setMode('welcome'),
+          onPressed: _loading ? null : () => _setMode('welcome'),
         ),
         title: Text(isRegister ? 'Регистрация' : 'Вход'),
       ),
@@ -239,7 +295,7 @@ class _AuthPageState extends ConsumerState<AuthPage> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: _loading ? null : () => _submit(_mode),
+                onPressed: _submitDisabled ? null : () => _submit(_mode),
                 child: _loading
                     ? SizedBox(
                         height: 20,
@@ -249,6 +305,8 @@ class _AuthPageState extends ConsumerState<AuthPage> {
                     : Text(isRegister ? 'Зарегистрироваться' : 'Войти'),
               ),
             ),
+            SizedBox(height: 16),
+            const PrivacyPolicyLink(showFootnote: true),
           ],
         ),
       ),

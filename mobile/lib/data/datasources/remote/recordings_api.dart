@@ -3,8 +3,6 @@ library;
 
 import 'package:dio/dio.dart';
 
-import '../../../domain/models/sensor_reading.dart';
-
 // ─────────────────────────────────────────────────────────────────
 // v2 — Recordings API (chunked, durable)
 // ─────────────────────────────────────────────────────────────────
@@ -43,18 +41,17 @@ class RecordingsApiV2 {
   }
 
   /// PUT /api/v2/trips/{trip_id}/chunks/{sequence}
+  ///
+  /// [payload] must be a sanitized `TripChunk` body (`gps` + `motion` lists,
+  /// 1..1000 points total) as produced by `ChunkStreamBuilder.wireChunkPayload`.
   Future<Map<String, dynamic>> uploadChunk({
     required String tripId,
     required int sequence,
-    required List<GpsPoint> gps,
-    required List<MotionPoint> motion,
+    required Map<String, dynamic> payload,
   }) async {
     final r = await _dio.put(
       '/api/v2/trips/$tripId/chunks/$sequence',
-      data: {
-        'gps': gps.map((p) => p.toJson()).toList(),
-        'motion': motion.map((p) => p.toJson()).toList(),
-      },
+      data: payload,
     );
     return r.data as Map<String, dynamic>;
   }
@@ -95,12 +92,16 @@ class RecordingsApiV1 {
   /// - Idempotent (requires RFC4122 UUID session_id)
   /// - Credits user balance atomically
   /// - Returns ExtendedTripCalculationResult
+  ///
+  /// [rawRecording] is required by the backend for sessions with fewer than
+  /// 50 telemetry points. [boardComputerConsumptionL100Km] is optional.
   Future<Map<String, dynamic>> submitSession({
     required String sessionId,
     required String userId,
     required String carId,
     required List<Map<String, dynamic>> telemetryStream,
     Map<String, dynamic>? rawRecording,
+    double? boardComputerConsumptionL100Km,
   }) async {
     final r = await _dio.post('/api/v1/telemetry/session', data: {
       'session_id': sessionId,
@@ -108,6 +109,8 @@ class RecordingsApiV1 {
       'car_id': carId,
       'telemetry_stream': telemetryStream,
       if (rawRecording != null) 'raw_recording': rawRecording,
+      if (boardComputerConsumptionL100Km != null)
+        'board_computer_consumption_l100km': boardComputerConsumptionL100Km,
     });
     return r.data as Map<String, dynamic>;
   }
