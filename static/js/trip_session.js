@@ -34,7 +34,8 @@ let activeTripTimeSec = 0;
 const HUD_TICK_MS = 1000; // HUD text is redrawn once a second, never from devicemotion
 const MOTION_MIN_INTERVAL_MS = 20; // devicemotion is sampled at most 50 Hz
 const PREVIEW_WINDOW_SAMPLES = 3000; // provisional estimate uses the tail, not the whole trip
-const FINISH_TIMEOUT_MS = 8000; // the UI must never wait longer than this on the network
+const FINISH_TIMEOUT_MS = 20000; // the upload's own deadline; a compressed 20-minute trip needs it
+const FINISH_UI_WAIT_MS = 10000; // the summary must appear well before the user gives up
 const SAVE_TIMEOUT_MS = 1500; // a blocked IndexedDB write must not stall the finish path
 
 // ==================== Checkpoint helpers ====================
@@ -493,38 +494,49 @@ async function finishActiveTrip(endReason='user') {
     // it, but never longer than SAVE_TIMEOUT_MS.
     await withTimeout(draftInFlight, SAVE_TIMEOUT_MS, null);
 
-    // Timeline sanitization: ensure timestamps strictly increasing, max dt <= 1.0s
-    const MAX_DT_SEC = 1.0;
+    // Repair the timeline without the cascading drift a "+1 s per bad step"
+    // loop produced: one duplicate timestamp used to push every later sample
+    // another second, ending hours past the recording and rejected by the API.
+    AutoXAKOfflineStore.sanitizeTelemetryPayload(payload);
     const stream = payload.telemetry_stream || [];
-    if (stream.length > 0) {
-        let prevT = stream[0].t;
-        for (let i = 1; i < stream.length; i++) {
-            const dt = stream[i].t - prevT;
-            if (!Number.isFinite(dt) || dt < 0.002 || dt > MAX_DT_SEC) {
-                stream[i].t = prevT + MAX_DT_SEC;
-            }
-            prevT = stream[i].t;
-        }
-        if (stream.length < 50 && stream.length > 0) {
-            // Pad short trips with null-point placeholders to meet minimum count
-            const lastT = stream[stream.length-1].t;
-            for (let i = stream.length; i < 50; i++) {
-                stream.push({t: lastT + (i-stream.length+1)*MAX_DT_SEC, ax:0, ay:0, az:9.81, gx:0, gy:0, gz:0, speed:0, lat:null, lon:null});
-            }
+    // The 50-point minimum only applies to payloads without a raw recording;
+    // padding a raw-backed trip would place points past ended_at_ms.
+    if (!payload.raw_recording && stream.length > 0 && stream.length < 50) {
+        // Pad short trips with null-point placeholders to meet minimum count
+        const lastT = stream[stream.length-1].t;
+        for (let i = stream.length; i < 50; i++) {
+            stream.push({t: lastT + (i-stream.length+1)*0.001, ax:0, ay:0, az:9.81, gx:0, gy:0, gz:0, speed:0, lat:null, lon:null});
         }
     }
 
-    let localSaved=false, result=null;
+    let localSaved=false, result=null, serverFailure=null;
     // The local queue write is what makes the trip durable; the network call
     // is a fast path that must never hold the interface hostage.
     localSaved = await withTimeout(AutoXAKOfflineStore.savePendingTrip(payload).then(()=>true).catch(error=>{
         console.warn('Trip local persistence failed:',error?.name);return false;}), SAVE_TIMEOUT_MS, false);
     if(navigator.onLine) {
-        try {
-            const reply=await AutoXAKSession.fetchJSON('/api/v1/telemetry/session',{method:'POST',
-                headers:{'Content-Type':'application/json',...AutoXAKSession.getAuthHeaders()},body:JSON.stringify(payload)},FINISH_TIMEOUT_MS);
-            if(reply.response.ok) result=reply.data;
-        }catch(_){}
+        // The upload itself gets the full deadline, but the interface stops
+        // waiting at FINISH_UI_WAIT_MS. A slow but healthy 20-minute upload
+        // still lands; a hanging one hands over to the background sync.
+        const upload = AutoXAKSession.postGzippedJSON('/api/v1/telemetry/session',payload,
+            AutoXAKSession.getAuthHeaders(),FINISH_TIMEOUT_MS);
+        const raced = await withTimeout(upload.then(reply=>({reply})).catch(error=>({error})),
+            FINISH_UI_WAIT_MS, null);
+        if(raced && raced.reply) {
+            if(raced.reply.response.ok) result=raced.reply.data;
+            else serverFailure=AutoXAKSession.describeFailure(raced.reply.response,raced.reply.data);
+        } else if(!raced) {
+            // Still in flight: it will either credit the trip or leave it in
+            // the queue, so the summary must not claim a server failure.
+            upload.then(reply=>{
+                if(reply.response.ok && AutoXAKSession.getUserId()===payload.user_id) {
+                    AutoXAKOfflineStore.rememberSyncedTrip(reply.data,payload);
+                    AutoXAKOfflineStore.removePendingTrip(payload.session_id).catch(()=>{});
+                }
+            }).catch(()=>{});
+        } else if(raced.error && raced.error.name!=='AbortError') {
+            serverFailure=AutoXAKSession.describeFailure(null,null);
+        }
     }
     if(swipeContainer) delete swipeContainer.dataset.finalizing; // removes the attribute
     if(finishLabel && previousLabel!==undefined) finishLabel.textContent=previousLabel;
@@ -548,9 +560,9 @@ async function finishActiveTrip(endReason='user') {
     document.getElementById('active-trip-screen').classList.remove('active');
     showTripSummary(result || {session_id:payload.session_id,cost_savings_rub:null,
         duration_seconds:(payload.raw_recording.ended_at_ms-payload.raw_recording.started_at_ms)/1000,
-        distance_km:gpsSamples.length>1?liveDistanceKm:null},payload,!result);
+        distance_km:gpsSamples.length>1?liveDistanceKm:null},payload,!result,serverFailure);
     finishingTrip=false;
     // A trip that only reached the local queue is uploaded now that the
     // summary is on screen, instead of delaying the receipt.
-    if(!result && localSaved && navigator.onLine) AutoXAKOfflineStore.syncPendingTrips().catch(()=>{});
+    if(!result && localSaved && navigator.onLine && !serverFailure) AutoXAKOfflineStore.syncPendingTrips().catch(()=>{});
 }

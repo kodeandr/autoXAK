@@ -124,7 +124,7 @@ function retryGeoPermission() {
 
 // ==================== ЗАВЕРШЕНИЕ И ОТКРЫТИЕ ЭКРАНА "ИТОГ ПОЕЗДКИ" ====================
 let finishedResult=null, experimentSummaryVersion=0;
-function showTripSummary(result, payload, pending) {
+function showTripSummary(result, payload, pending, serverFailure=null) {
     experimentSummaryVersion++;
     experimentShareUrl='';
     document.getElementById('share-block').style.display='none';
@@ -135,12 +135,16 @@ function showTripSummary(result, payload, pending) {
     value('sum-bumps',result.road_anomalies_count);value('sum-idle',result.traffic_jam_seconds,n=>`${Math.round(n/60)} мин`);
     value('sum-distance',result.distance_km,formatDistance);value('sum-duration',result.duration_seconds,formatDurationHoursMins);
     value('sum-smooth',result.smooth_score,n=>`${n}/100`);
-    document.querySelector('#summary-modal .trophy-text').textContent=pending?'Ожидает синхронизации':'Оценка сохранена';
+    document.querySelector('#summary-modal .trophy-text').textContent=
+        serverFailure?'Не сохранено на сервере':pending?'Ожидает синхронизации':'Оценка сохранена';
     document.querySelector('#summary-modal .summary-sub-caption').textContent='Расчётная разница затрат на топливо относительно модельного сценария';
-    document.getElementById('sum-offline-banner').textContent='Поездка синхронизируется при появлении сети. Итог будет уточнён.';
-    document.getElementById('sum-offline-banner').classList.toggle('visible',pending);
+    // A rejected upload is a server answer, not an absent network: name the
+    // status so the user (and support) see what actually happened.
+    const banner=document.getElementById('sum-offline-banner');
+    banner.textContent=serverFailure||'Поездка синхронизируется при появлении сети. Итог будет уточнён.';
+    banner.classList.toggle('visible',pending||!!serverFailure);
     document.getElementById('summary-modal').classList.add('active');
-    try {localStorage.setItem('autoXAK_unclaimed_summary',JSON.stringify({user_id:payload.user_id,session_id:result.session_id,result,pending}));} catch(_) {}
+    try {localStorage.setItem('autoXAK_unclaimed_summary',JSON.stringify({user_id:payload.user_id,session_id:result.session_id,result,pending,serverFailure}));} catch(_) {}
     if(!pending) experimentAfterSummary(result);
 }
 

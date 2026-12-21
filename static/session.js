@@ -41,6 +41,54 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
         }
     }
 
+    // A finished trip is megabytes of JSON. Compress it when the browser can,
+    // and fall back to plain JSON if anything about gzip is unavailable, so a
+    // slow uplink costs seconds rather than a timeout.
+    async function postGzippedJSON(url, payload, headers = {}, timeoutMs = 20000) {
+        const json = JSON.stringify(payload);
+        const canGzip = typeof CompressionStream === 'function';
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            if (canGzip) {
+                try {
+                    const body = await new Response(
+                        new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))
+                    ).arrayBuffer();
+                    const response = await fetch(url, {method: 'POST', signal: controller.signal,
+                        headers: {...headers, 'Content-Type': 'application/json', 'Content-Encoding': 'gzip'},
+                        body});
+                    return {response, data: await response.json().catch(() => null), compressed: true};
+                } catch (error) {
+                    // A rejected gzip request (old proxy, no decompressor) must
+                    // not lose the trip: retry uncompressed once.
+                    if (controller.signal.aborted) throw error;
+                }
+            }
+            const response = await fetch(url, {method: 'POST', signal: controller.signal,
+                headers: {...headers, 'Content-Type': 'application/json'}, body: json});
+            return {response, data: await response.json().catch(() => null), compressed: false};
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    // Turn a failed response into a truthful line for the interface: the HTTP
+    // status and the server's own reason, never "no network" for a 4xx/5xx.
+    function describeFailure(response, data) {
+        const status = response?.status ?? 0;
+        let reason = '';
+        if (data && typeof data === 'object') {
+            if (Array.isArray(data.detail) && data.detail.length) {
+                const first = data.detail[0] || {};
+                reason = first.msg || first.type || '';
+            } else if (typeof data.detail === 'string') reason = data.detail;
+            else if (typeof data.message === 'string') reason = data.message;
+        }
+        const label = status ? `Ошибка сервера (HTTP ${status})` : 'Сервер недоступен';
+        return reason ? `${label}: ${String(reason).slice(0, 160)}` : label;
+    }
+
     function usableToken(token, userId) {
         try {
             const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -191,6 +239,20 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
 
     async function registerServiceWorker() {
         if (!('serviceWorker' in navigator)) return;
+        // A new shell must take effect, but never by throwing away a trip that
+        // is being recorded or whose upload is still in flight. The very first
+        // controller is the initial install, not an update: reloading then
+        // would interrupt whatever navigation the user just started.
+        const hasActiveWork = () => (typeof tripActive !== 'undefined' && tripActive)
+            || (typeof finishingTrip !== 'undefined' && finishingTrip);
+        let hadController = !!navigator.serviceWorker.controller;
+        let reloading = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (!hadController) { hadController = true; return; }
+            if (reloading || hasActiveWork()) return;
+            reloading = true;
+            location.reload();
+        });
         try {
             const registrations = await navigator.serviceWorker.getRegistrations();
             for (const registration of registrations) {
@@ -203,6 +265,6 @@ const AutoXAKSession = window.AutoXAKSession = (() => {
     if (document.readyState === 'complete') registerServiceWorker();
     else window.addEventListener('load', registerServiceWorker, {once: true});
 
-    return {fetchJSON, trackEvent, getExperimentStatus, initialRef, saveProfile, syncPendingProfile, adoptSession: storeSession, ensureAuthenticated, clearSession, loginWithYandex, getAuthHeaders, getUserId, getToken,
+    return {fetchJSON, postGzippedJSON, describeFailure, trackEvent, getExperimentStatus, initialRef, saveProfile, syncPendingProfile, adoptSession: storeSession, ensureAuthenticated, clearSession, loginWithYandex, getAuthHeaders, getUserId, getToken,
             isGuest: () => localStorage.getItem(key('is_guest')) !== 'false'};
 })();

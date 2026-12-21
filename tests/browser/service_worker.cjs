@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 (async()=>{
     const handlers={}, entries=new Map(), buckets=new Map();
     const bucket={match:async key=>entries.get(key)?.clone(),put:async(key,value)=>entries.set(key,value.clone())};
-    buckets.set('autoxak-shell-v8',bucket);
+    buckets.set('autoxak-shell-v9',bucket);
     buckets.set('autoxak-shell-v2',{});
     buckets.set('unrelated-app',{});
     let request;
@@ -54,7 +54,7 @@ const assert = require('node:assert/strict');
     let activation;
     handlers.activate({waitUntil:promise=>{activation=promise;}});
     await activation;
-    assert(buckets.has('autoxak-shell-v8') && buckets.has('unrelated-app') && !buckets.has('autoxak-shell-v2'));
+    assert(buckets.has('autoxak-shell-v9') && buckets.has('unrelated-app') && !buckets.has('autoxak-shell-v2'));
     // The shell must pre-cache the page modules, not only the legacy scripts.
     const shell=fs.readFileSync(path.join(__dirname,'../../static/sw.js'),'utf8');
     for(const asset of ['/static/js/hud.js','/static/js/sensors.js','/static/js/trip_session.js','/static/js/dashboard.js']) {

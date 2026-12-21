@@ -3,6 +3,132 @@ const AutoXAKOfflineStore = window.AutoXAKOfflineStore = (() => {
     const DB_NAME = 'autoXAK_storage', STORE = 'pending_trips', CONTROLS = 'pending_controls', ACTIVE_STORE = 'active_trip_draft';
     let opening = null, syncing = null;
 
+    // ==================== Payload sanitisation ====================
+    // iOS Safari hands us duplicate timestamps (Date.now() has 1 ms resolution
+    // and devicemotion arrives in bursts) and GPS fixes that can land outside
+    // the recording window. The server rejects both, so repair them here, where
+    // we still know the intended order. This runs on the finish path *and* on
+    // every retry of a trip that has been sitting in IndexedDB.
+    // The server rejects a step below 1 ms and a gap above 2 s. Sit safely
+    // inside both bounds: a repair step of exactly 0.001 can land a float
+    // hair under the threshold once the payload is rescaled.
+    const MIN_DT_SEC = 0.002;
+    const MAX_DT_SEC = 1.0;
+    const MAX_SESSION_SEC = 86400;
+
+    function finiteOrNull(value) {
+        return Number.isFinite(value) ? value : null;
+    }
+
+    // Keep a strictly increasing, bounded timeline without the cascading drift
+    // that a "+1 s on every bad step" repair produces: one duplicate used to
+    // push every later sample another second, ending hours past the trip.
+    function repairTimeline(stream, startSec, endSec) {
+        let previous = null;
+        for (const point of stream) {
+            const t = Number(point.t);
+            if (previous === null) {
+                // The first sample anchors the timeline; it has no predecessor
+                // to measure a step against.
+                point.t = Number.isFinite(t) ? t : startSec;
+                previous = point.t;
+                continue;
+            }
+            point.t = Number.isFinite(t) ? t : previous + MIN_DT_SEC;
+            if (point.t <= previous) point.t = previous + MIN_DT_SEC;
+            else if (point.t - previous > MAX_DT_SEC) point.t = previous + MAX_DT_SEC;
+            previous = point.t;
+        }
+        if (!stream.length) return stream;
+        // A late clock step can still leave the tail past the recording end;
+        // squeeze the whole timeline into the window instead of truncating it,
+        // so every sample survives with its relative spacing intact.
+        const first = stream[0].t, last = stream[stream.length - 1].t;
+        const room = Math.max(0, Math.min(endSec - startSec, MAX_SESSION_SEC));
+        if (last - first > room || last > endSec) {
+            const span = last - first;
+            const scale = span > 0 ? Math.min(1, room / span) : 0;
+            for (const point of stream) point.t = startSec + (point.t - first) * scale;
+            // Scaling can re-introduce sub-millisecond ties on a dense stream.
+            let prev = -Infinity;
+            for (const point of stream) {
+                if (point.t <= prev) point.t = prev + MIN_DT_SEC;
+                prev = point.t;
+            }
+        }
+        return stream;
+    }
+
+    // Order and bound integer timestamps. Points that cannot fit are dropped:
+    // clamping them onto the ceiling would create duplicates, which the server
+    // rejects just as firmly as an out-of-range point.
+    function clampPoints(points, key, low, high) {
+        let previous = low - 1;
+        let write = 0;
+        for (let read = 0; read < points.length; read++) {
+            const point = points[read];
+            let value = Number(point[key]);
+            if (!Number.isFinite(value)) value = previous + 1;
+            value = Math.round(value);
+            if (value <= previous) value = previous + 1;
+            if (value > high) continue;          // no room left in the interval
+            point[key] = value;
+            previous = value;
+            points[write++] = point;
+        }
+        points.length = write;
+        return points;
+    }
+
+    // GPS/motion axes are validated against physical ranges; a single NaN from
+    // a flaky sensor must not reject the whole trip.
+    function scrubAxes(points) {
+        for (const point of points) {
+            for (const axis of ['ax', 'ay', 'az', 'gx', 'gy', 'gz']) {
+                if (axis in point) point[axis] = finiteOrNull(point[axis]);
+            }
+        }
+    }
+
+    // speed_source must be 'missing' exactly when speed_mps is null, and
+    // 'derived' still requires a speed. A legacy queued record can disagree.
+    function scrubSpeedSource(points) {
+        for (const point of points) {
+            const speed = finiteOrNull(point.speed_mps);
+            point.speed_mps = speed;
+            point.speed_source = speed === null ? 'missing' : 'gps';
+        }
+    }
+
+    function sanitizeTelemetryPayload(payload) {
+        if (!payload || typeof payload !== 'object') return payload;
+        const stream = Array.isArray(payload.telemetry_stream) ? payload.telemetry_stream : [];
+        const raw = payload.raw_recording;
+        let startSec = Number.isFinite(raw?.started_at_ms) ? raw.started_at_ms / 1000 : (stream[0]?.t ?? 0);
+        let endSec = Number.isFinite(raw?.ended_at_ms) ? raw.ended_at_ms / 1000 : (stream[stream.length - 1]?.t ?? startSec);
+        if (!(endSec > startSec)) endSec = startSec + Math.max(MIN_DT_SEC, (stream[stream.length - 1]?.t ?? startSec) - startSec);
+        repairTimeline(stream, startSec, endSec);
+        // A restored draft can carry a stream that starts before the recording
+        // window even when its tail is inside it; shift the whole stream in.
+        if (stream.length && stream[0].t < startSec) {
+            const shift = startSec - stream[0].t;
+            for (const point of stream) point.t += shift;
+            if (stream[stream.length - 1].t > endSec) repairTimeline(stream, startSec, endSec);
+        }
+        if (raw && typeof raw === 'object') {
+            const low = Math.round(startSec * 1000), high = Math.round(endSec * 1000);
+            if (Array.isArray(raw.gps)) {
+                clampPoints(raw.gps, 'timestamp_ms', low, high);
+                scrubSpeedSource(raw.gps);
+            }
+            if (Array.isArray(raw.motion)) {
+                clampPoints(raw.motion, 'timestamp_ms', low, high);
+                scrubAxes(raw.motion);
+            }
+        }
+        return payload;
+    }
+
     function openDB() {
         if (opening) return opening;
         opening = new Promise((resolve, reject) => {
@@ -172,9 +298,14 @@ const AutoXAKOfflineStore = window.AutoXAKOfflineStore = (() => {
         for (const trip of await getPendingTrips()) {
             if (owner !== AutoXAKSession.getUserId()) break;
             try {
-                const {created_at, status, attempts, ...payload} = trip;
-                const {response, data:result} = await AutoXAKSession.fetchJSON('/api/v1/telemetry/session', {method: 'POST',
-                    headers: {'Content-Type': 'application/json', ...AutoXAKSession.getAuthHeaders()}, body: JSON.stringify(payload)}, 15000);
+                const {created_at, status, attempts, ...stored} = trip;
+                // A trip queued by an older build may carry a timeline the
+                // server now rejects; repair it before every retry.
+                const payload = sanitizeTelemetryPayload(stored);
+                // Compress the retry too: a queued 20-minute trip is the same
+                // megabytes as a fresh one, and this runs on a mobile uplink.
+                const {response, data:result} = await AutoXAKSession.postGzippedJSON(
+                    '/api/v1/telemetry/session', payload, AutoXAKSession.getAuthHeaders(), 45000);
                 if (!response.ok) {
                     // Retain a rejected record without preventing independent trips
                     // from syncing. Stop on authentication/rate/server failures.
@@ -197,5 +328,5 @@ const AutoXAKOfflineStore = window.AutoXAKOfflineStore = (() => {
         }
         return syncing;
     }
-    return {rememberSyncedTrip, reassignOwner, savePendingControl, saveDraftTrip, recoverInterruptedTrips, savePendingTrip, removePendingTrip, getPendingTrips, countPendingTrips, syncPendingTrips, saveActiveTripDraft, getActiveTripDraft, clearActiveTripDraft};
+    return {rememberSyncedTrip, reassignOwner, savePendingControl, saveDraftTrip, recoverInterruptedTrips, savePendingTrip, removePendingTrip, getPendingTrips, countPendingTrips, syncPendingTrips, saveActiveTripDraft, getActiveTripDraft, clearActiveTripDraft, sanitizeTelemetryPayload};
 })();

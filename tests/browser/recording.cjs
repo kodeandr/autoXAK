@@ -1,6 +1,7 @@
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const base = process.env.AUTOXAK_BASE_URL || 'http://127.0.0.1:8000';
+const {requestJSON} = require('./helpers.cjs');
 
 (async()=>{
     const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || '/usr/bin/chromium',headless:true,args:['--no-sandbox']});
@@ -175,7 +176,7 @@ const base = process.env.AUTOXAK_BASE_URL || 'http://127.0.0.1:8000';
             return {good,bad};
         });
         await page.route('**/api/v1/telemetry/session',route=>{
-            if(route.request().postDataJSON().session_id===queuePair.bad) return route.fulfill({status:422,contentType:'application/json',body:'{}'});
+            if(requestJSON(route.request()).session_id===queuePair.bad) return route.fulfill({status:422,contentType:'application/json',body:'{}'});
             return route.continue();
         });
         await page.evaluate(()=>AutoXAKOfflineStore.syncPendingTrips());

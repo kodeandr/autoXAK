@@ -6,6 +6,7 @@ import time
 import traceback
 import hashlib
 import json
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional, Any
 from contextlib import asynccontextmanager
@@ -13,11 +14,13 @@ from contextlib import asynccontextmanager
 import numpy as np
 from pydantic import BaseModel, Field, model_validator
 from fastapi import FastAPI, HTTPException, Depends, Query, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPBearer
+from starlette.datastructures import Headers
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_, text
 from sqlalchemy.exc import IntegrityError
@@ -335,6 +338,36 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# A 20-minute iPhone trip is ~4.7 MB of JSON. Compressing it on the phone and
+# decompressing here keeps a mobile uplink from turning into a timeout.
+MAX_DECOMPRESSED_BODY_BYTES = 50 * 1024 * 1024
+GZIP_REQUEST_PATHS = ("/api/v1/telemetry/session",)
+
+
+@app.middleware("http")
+async def decompress_gzip_request(request: Request, call_next):
+    encoding = request.headers.get("content-encoding", "").strip().lower()
+    if encoding != "gzip" or request.url.path not in GZIP_REQUEST_PATHS:
+        return await call_next(request)
+
+    raw = await request.body()
+    try:
+        # decompressobj caps output, so a zip bomb cannot allocate past the
+        # limit before the check below runs.
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
+        body = decompressor.decompress(raw, MAX_DECOMPRESSED_BODY_BYTES + 1)
+    except zlib.error:
+        return JSONResponse(status_code=400, content={"detail": "Malformed gzip body"})
+    if len(body) > MAX_DECOMPRESSED_BODY_BYTES or decompressor.unconsumed_tail:
+        return JSONResponse(status_code=413, content={"detail": "Decompressed body too large"})
+
+    headers = [(name, value) for name, value in request.headers.raw
+               if name.lower() not in (b"content-encoding", b"content-length")]
+    headers.append((b"content-length", str(len(body)).encode()))
+    request._headers = Headers(raw=headers)
+    request._body = body
+    return await call_next(request)
+
 static_candidates = [
     os.path.join(os.path.dirname(__file__), "..", "static"),
     os.path.join(os.path.dirname(__file__), "static"),
@@ -390,9 +423,53 @@ async def log_requests_middleware(request: Request, call_next):
         )
 
 
+@app.exception_handler(RequestValidationError)
+async def compact_validation_error(request: Request, exc: RequestValidationError):
+    """Report what was wrong without echoing the payload back.
+
+    FastAPI's default handler serialises `input` for every error, so a 4.76 MB
+    telemetry body produced a 4.76 MB 422 after ~17 s of CPU. The client only
+    needs the location and the reason; the request never leaves this process.
+    """
+    errors = exc.errors()
+    logger.warning(
+        "Validation rejected %s %s with %d error(s): %s",
+        request.method,
+        request.url.path,
+        len(errors),
+        [
+            {
+                "loc": [str(part) for part in err.get("loc", ())],
+                "type": err.get("type"),
+                "msg": str(err.get("msg", ""))[:200],
+            }
+            for err in errors[:5]
+        ],
+    )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {
+                    "loc": [str(part) for part in err.get("loc", ())],
+                    "type": err.get("type"),
+                    "msg": str(err.get("msg", ""))[:200],
+                }
+                for err in errors[:5]
+            ],
+            "error_count": len(errors),
+        },
+    )
+
+
 # =====================================================================
 # Раздача веб-страниц
 # =====================================================================
+
+# Safari holds on to HTML and the service worker across deploys; a versioned
+# asset URL only helps if the document that references it is itself refetched.
+NO_STORE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
 
 def _resolve_static_file(filename: str) -> str:
     search_paths = [
@@ -409,27 +486,27 @@ def _resolve_static_file(filename: str) -> str:
 
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 async def root():
-    return FileResponse(_resolve_static_file("index.html"))
+    return FileResponse(_resolve_static_file("index.html"), headers=NO_STORE_HEADERS)
 
 
 @app.api_route("/login", methods=["GET", "HEAD"], include_in_schema=False)
 async def login_page():
-    return FileResponse(_resolve_static_file("login.html"))
+    return FileResponse(_resolve_static_file("login.html"), headers=NO_STORE_HEADERS)
 
 
 @app.api_route("/history", methods=["GET", "HEAD"], include_in_schema=False)
 async def history_page():
-    return FileResponse(_resolve_static_file("history.html"))
+    return FileResponse(_resolve_static_file("history.html"), headers=NO_STORE_HEADERS)
 
 
 @app.api_route("/setup", methods=["GET", "HEAD"], include_in_schema=False)
 async def setup_page():
-    return FileResponse(_resolve_static_file("setup.html"))
+    return FileResponse(_resolve_static_file("setup.html"), headers=NO_STORE_HEADERS)
 
 
 @app.get("/sw.js", include_in_schema=False)
 def service_worker():
-    return FileResponse(_resolve_static_file("sw.js"), media_type="application/javascript", headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"})
+    return FileResponse(_resolve_static_file("sw.js"), media_type="application/javascript", headers={"Service-Worker-Allowed": "/", **NO_STORE_HEADERS})
 
 
 @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)

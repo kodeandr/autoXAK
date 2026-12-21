@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autoxak-shell-v8';
+const CACHE_NAME = 'autoxak-shell-v9';
 const STATIC_ASSETS = ['/', '/setup', '/history', '/login', '/static/session.js', '/static/app.css', '/static/auth.css', '/static/progress.js', '/static/offline_store.js', '/static/js/hud.js', '/static/js/sensors.js', '/static/js/trip_session.js', '/static/js/dashboard.js', '/static/manifest.json', '/static/icon-192.png', '/static/icon-512.png'];
 self.addEventListener('install', event => {
     event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(STATIC_ASSETS)).then(() => self.skipWaiting()));
@@ -17,7 +17,9 @@ self.addEventListener('fetch', event => {
             const cache = await caches.open(CACHE_NAME);
             // Queries do not create unbounded duplicate copies of the app shell.
             fallback = await cache.match(url.pathname);
-            const response = await fetch(event.request, {signal:controller.signal});
+            // Safari happily serves the previous deploy's JS from its HTTP
+            // cache; skip it so a new shell actually reaches the user.
+            const response = await fetch(event.request, {signal:controller.signal, cache:'no-store'});
             if (!response.ok || response.redirected) return fallback || response;
             // Finish reading under the same deadline: headers alone are insufficient.
             const body = await response.arrayBuffer();
