@@ -85,6 +85,7 @@ class _NativeBridge extends SensorBridge {
   int listenCount = 0;
   int cancelCount = 0;
   int finalBatchCount = 0;
+  int stopCount = 0;
   Duration finalBatchDelay = const Duration(milliseconds: 20);
   String? _sessionId;
 
@@ -106,6 +107,7 @@ class _NativeBridge extends SensorBridge {
 
   @override
   Future<void> stopRecording() async {
+    stopCount++;
     final id = _sessionId!;
     for (final event in beforeFinal?.call(id) ?? <SensorEvent>[]) {
       emit(event);
@@ -351,6 +353,59 @@ void main() {
       );
     });
     test(
+      'missing final ack retains subscription and tail for stop retry',
+      () async {
+        const id = 'late-final';
+        await db.insertActiveTrip(_active(id));
+        final bridge = _NativeBridge(now: () => _epoch + 1000);
+        bridge.startup = (id) => [
+          _batch(id, _epoch, gps: [_gps(_epoch)]),
+        ];
+        bridge.finalBatchDelay = const Duration(milliseconds: 80);
+        bridge.finalBatch = (id) => _batch(
+          id,
+          _epoch + 1000,
+          gps: [_gps(_epoch + 1000)],
+          isFinal: true,
+        );
+        final buffer = TelemetryBuffer(db, userId: _owner);
+        final seen = <SensorEvent>[];
+        final repository = SensorRepository(
+          bridge: bridge,
+          buffer: buffer,
+          onEvent: seen.add,
+          finalBatchTimeout: const Duration(milliseconds: 10),
+        );
+        addTearDown(() async {
+          repository.dispose();
+          await bridge.close();
+        });
+        await repository.startListening(id);
+        await _eventually(() => seen.isNotEmpty);
+
+        await expectLater(
+          repository.stopListening(),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(bridge.cancelCount, 0);
+        expect(buffer.pendingGpsCount, 1);
+        expect(await db.getActiveTrip(id, userId: _owner), isNotNull);
+        expect(await db.getPendingTrip(id, userId: _owner), isNull);
+        await _eventually(() => seen.any((event) => event.isFinal));
+        await repository.stopListening();
+
+        expect(bridge.stopCount, 1);
+        expect(bridge.cancelCount, 1);
+        expect(buffer.pendingGpsCount, 0);
+        final chunks = await db.getChunksForTrip(id, userId: _owner);
+        expect(_samples(chunks.map((chunk) => chunk.gpsSamples)), [
+          _gps(_epoch).toJson(),
+          _gps(_epoch + 1000).toJson(),
+        ]);
+      },
+    );
+
+    test(
       'overlapping adds and flushes preserve every arriving point exactly once',
       () async {
         const id = 'overlapping';
@@ -480,6 +535,96 @@ void main() {
         expect(state().isBusy, isFalse);
       },
     );
+
+    for (final table in ['pending_trips', 'active_trip_chunks']) {
+      test(
+        'save failure in $table freezes stopped recording and retries persistence',
+        () async {
+          bridge.startup = (id) => [
+            _batch(id, now, gps: [_gps(now)]),
+          ];
+          final id = await controller.startTrip(userId: _owner, carId: 'car');
+          final sqlite = await db.db;
+          await sqlite.execute('''
+          CREATE TRIGGER reject_save BEFORE INSERT ON $table
+          BEGIN SELECT RAISE(ABORT, 'injected save failure'); END
+        ''');
+          now += 5000;
+          final observed = <RecordingState>[];
+          final subscription = container.listen(recordingSessionProvider, (
+            _,
+            next,
+          ) {
+            observed.add(next);
+          });
+          addTearDown(subscription.close);
+
+          await expectLater(
+            controller.stopTrip(),
+            throwsA(isA<DatabaseException>()),
+          );
+          expect(
+            state().isRecording,
+            isFalse,
+            reason:
+                'Native sensors have stopped, only persistence can be retried',
+          );
+          expect(state().phase, RecordingPhase.saveFailed);
+          expect(observed.first.phase, RecordingPhase.stopping);
+          expect(state().isBusy, isFalse);
+          expect(state().sessionId, id);
+          expect(state().error, contains('Не удалось сохранить поездку'));
+          expect(observed.every((snapshot) => !snapshot.isRecording), isTrue);
+          expect(await db.getActiveTrip(id, userId: _owner), isNotNull);
+          expect(await db.getPendingTrip(id, userId: _owner), isNull);
+          final elapsed = state().metrics.elapsedSeconds;
+          now += 60000;
+          await Future<void>.delayed(const Duration(milliseconds: 1100));
+          expect(state().metrics.elapsedSeconds, elapsed);
+          await expectLater(
+            controller.startTrip(userId: _owner, carId: 'car'),
+            throwsStateError,
+          );
+          expect(state().sessionId, id);
+          await sqlite.execute('DROP TRIGGER reject_save');
+
+          expect(await controller.stopTrip(), id);
+          expect(bridge.stopCount, 1);
+          expect(bridge.startedSessions, [id]);
+          expect(state().phase, RecordingPhase.idle);
+          expect(state().sessionId, isNull);
+          final pending = await db.getPendingTrip(id, userId: _owner);
+          expect(pending!.endedAtMs, _epoch + 5000);
+          final chunks = await db.getPendingChunksForTrip(id, userId: _owner);
+          expect(_samples(chunks.map((chunk) => chunk.gpsSamples)), [
+            _gps(_epoch).toJson(),
+          ]);
+        },
+      );
+    }
+
+    test('late final ack cannot finalize active trip before retry', () async {
+      bridge.finalBatchDelay = const Duration(milliseconds: 2150);
+      bridge.finalBatch = (id) =>
+          _batch(id, now, gps: [_gps(now)], isFinal: true);
+      final id = await controller.startTrip(userId: _owner, carId: 'car');
+      now += 5000;
+      await expectLater(
+        controller.stopTrip(),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(state().isRecording, isFalse);
+      expect(await db.getActiveTrip(id, userId: _owner), isNotNull);
+      expect(await db.getPendingTrip(id, userId: _owner), isNull);
+      expect(bridge.cancelCount, 0);
+      await _eventually(() => bridge.finalBatchCount == 1);
+      expect(await controller.stopTrip(), id);
+      expect(bridge.stopCount, 1);
+      final chunks = await db.getPendingChunksForTrip(id, userId: _owner);
+      expect(_samples(chunks.map((chunk) => chunk.gpsSamples)), [
+        _gps(now).toJson(),
+      ]);
+    });
 
     test('stationary time never invents distance or financial savings', () async {
       final id = await controller.startTrip(userId: _owner, carId: 'car');

@@ -18,6 +18,7 @@ class SensorRepository {
   Completer<void>? _finalBatch;
   String? _sessionId;
   bool _accepting = false;
+  bool _nativeStopped = false;
 
   SensorRepository({
     required SensorBridge bridge,
@@ -31,6 +32,7 @@ class SensorRepository {
   Future<void> startListening(String sessionId) async {
     if (_subscription != null) throw StateError('Already listening');
     _sessionId = sessionId;
+    _nativeStopped = false;
     _finalBatch = Completer<void>();
     _accepting = true;
     _subscription = _bridge.sensorEventStream.listen(
@@ -91,8 +93,15 @@ class SensorRepository {
     final sessionId = _sessionId;
     if (sessionId == null) return;
     _buffer.stopFlushTimer();
-    await _bridge.stopRecording();
-    await _finalBatch!.future.timeout(finalBatchTimeout, onTimeout: () {});
+    if (!_nativeStopped) {
+      await _bridge.stopRecording();
+      _nativeStopped = true;
+    }
+    // A method-channel stop ack is not a final data ack. On timeout leave the
+    // listener, session and buffer owned by this repository for a later retry.
+    // Do not send native stop twice: an already stopped service may not emit
+    // another final batch, while its original batch can still be in flight.
+    await _finalBatch!.future.timeout(finalBatchTimeout);
     _accepting = false;
     await _queue;
     await _buffer.flush(sessionId);

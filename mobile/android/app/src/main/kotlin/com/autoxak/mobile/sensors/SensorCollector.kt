@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.os.Looper
 import android.util.Log
@@ -32,7 +33,12 @@ class SensorCollector(
     private val TAG = "SensorCollector"
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lifecycleLock = Any()
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var stopRequested = false
+    private val stopCallbacks = mutableListOf<() -> Unit>()
 
     // Sensor listeners
     private val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -48,77 +54,134 @@ class SensorCollector(
     private var latestGyroscope: DoubleArray? = null
     private var tripStartWallClockMs = System.currentTimeMillis()
     private var lastFlushMs = System.currentTimeMillis()
-    private var lastGpsUpdateMs = 0L
-    private val GPS_INTERVAL_MS = 1000  // 1 Hz nominal
+    private var lastGpsTimestampNanos: Long? = null
+    private val GPS_INTERVAL_MS = 1000L  // 1 Hz nominal
 
-    private var isRecording = false
+    @Volatile private var isRecording = false
 
-    fun start() {
-        if (isRecording) {
-            Log.d(TAG, "Already recording")
-            return
-        }
-        tripStartRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-        tripStartWallClockMs = System.currentTimeMillis()
-        previousAccelerometerNanos = null
-        latestGyroscope = null
-        lastGpsUpdateMs = 0L
-        lastFlushMs = tripStartWallClockMs
-        isRecording = true
-
-        Log.d(TAG, "Starting sensor collection at 50 Hz (IMU) + 1 Hz (GPS)")
-
-        // IMU: 50 Hz = 20,000 µs
-        sensorManager.registerListener(this, accelerometer, 20_000, handler)
-        sensorManager.registerListener(this, gyroscope, 20_000, handler)
-
-        // GPS: request updates every 1000 ms
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    1000,  // minTime (ms)
-                    1f,    // minDistance (m)
-                    this,
-                    Looper.getMainLooper()
-                )
-            } else {
-                @Suppress("MissingPermission")
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    1000,
-                    1f,
-                    this
-                )
+    fun start(onStarted: (Throwable?) -> Unit) {
+        synchronized(lifecycleLock) {
+            if (isRecording || workerThread != null) {
+                mainHandler.post {
+                    onStarted(IllegalStateException("Sensor collector already started"))
+                }
+                return
             }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "GPS permission not granted: ${e.message}")
-        }
 
-        // Periodic flush every 10 seconds
-        schedulePeriodicFlush()
+            val thread = HandlerThread("AutoXAKSensors")
+            try {
+                thread.start()
+                val handler = Handler(thread.looper)
+                workerThread = thread
+                workerHandler = handler
+                stopRequested = false
+                check(handler.post { startOnWorker(handler, onStarted) }) {
+                    "Sensor worker unavailable"
+                }
+            } catch (error: RuntimeException) {
+                workerThread = null
+                workerHandler = null
+                thread.quitSafely()
+                mainHandler.post { onStarted(error) }
+            }
+        }
     }
 
-    fun stop() {
-        if (!isRecording) return
-        isRecording = false
+    private fun startOnWorker(handler: Handler, onStarted: (Throwable?) -> Unit) {
+        var started = false
+        var failure: Throwable? = null
+        try {
+            tripStartRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            tripStartWallClockMs = System.currentTimeMillis()
+            previousAccelerometerNanos = null
+            latestGyroscope = null
+            lastGpsTimestampNanos = null
+            lastFlushMs = tripStartWallClockMs
 
+            Log.d(TAG, "Starting sensor collection at 50 Hz (IMU) + 1 Hz (GPS)")
+
+            // IMU: 50 Hz = 20,000 µs.
+            // The accelerometer is required: every derived metric depends on it.
+            // The gyroscope is optional — many phones ship without one (this
+            // device reports only accelerometer + magnetometer). Treating its
+            // absence as fatal made «Начать поездку» fail outright on them, so
+            // record without it and leave gx/gy/gz null instead.
+            checkNotNull(accelerometer) { "Accelerometer unavailable" }
+            check(sensorManager.registerListener(this, accelerometer, 20_000, handler)) {
+                "Accelerometer registration failed"
+            }
+            val gyro = gyroscope
+            if (gyro == null) {
+                Log.w(TAG, "No gyroscope on this device; recording accelerometer only")
+            } else if (!sensorManager.registerListener(this, gyro, 20_000, handler)) {
+                Log.w(TAG, "Gyroscope registration failed; recording accelerometer only")
+            }
+
+            // GPS: request updates every 1000 ms without filtering stationary fixes.
+            @Suppress("MissingPermission")
+            locationManager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                GPS_INTERVAL_MS,
+                0f,
+                this,
+                handler.looper
+            )
+
+            isRecording = true
+            schedulePeriodicFlush(handler)
+            started = true
+        } catch (error: RuntimeException) {
+            failure = error
+        } finally {
+            if (!started) cleanupOnWorker(handler)
+        }
+        mainHandler.post { onStarted(failure) }
+    }
+
+    fun stop(onStopped: () -> Unit = {}) {
+        synchronized(lifecycleLock) {
+            val handler = workerHandler
+            if (handler == null) {
+                mainHandler.post { onStopped() }
+                return
+            }
+            stopCallbacks.add(onStopped)
+            if (stopRequested) return
+            stopRequested = true
+            handler.post { cleanupOnWorker(handler) }
+        }
+    }
+
+    private fun cleanupOnWorker(handler: Handler) {
+        isRecording = false
         Log.d(TAG, "Stopping sensor collection")
 
-        sensorManager.unregisterListener(this, accelerometer)
-        sensorManager.unregisterListener(this, gyroscope)
-
         try {
-            @Suppress("MissingPermission")
+            // Unregister all IMU listeners, including a partially completed startup.
+            sensorManager.unregisterListener(this)
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "Error removing IMU updates", error)
+        }
+        try {
             locationManager.removeUpdates(this)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error removing GPS updates: ${e.message}")
+        } catch (error: RuntimeException) {
+            Log.e(TAG, "Error removing GPS updates", error)
         }
 
         handler.removeCallbacksAndMessages(null)
-
-        // Final flush
-        flush(isFinal = true)
+        try {
+            // Final flush stays on the same worker as all sensor callbacks.
+            flush(isFinal = true)
+        } finally {
+            val callbacks = synchronized(lifecycleLock) {
+                workerThread?.quitSafely()
+                workerThread = null
+                workerHandler = null
+                stopRequested = false
+                stopCallbacks.toList().also { stopCallbacks.clear() }
+            }
+            mainHandler.post { callbacks.forEach { it() } }
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -177,9 +240,9 @@ class SensorCollector(
         if (!isRecording) return
 
         if (location.elapsedRealtimeNanos < tripStartRealtimeNanos) return
+        if (lastGpsTimestampNanos == location.elapsedRealtimeNanos) return
+        lastGpsTimestampNanos = location.elapsedRealtimeNanos
         val now = location.time
-        if (now - lastGpsUpdateMs < GPS_INTERVAL_MS) return  // Rate limit to 1 Hz
-        lastGpsUpdateMs = now
 
         val gpsPoint = mapOf<String, Any?>(
             "timestamp_ms" to now,
@@ -232,15 +295,15 @@ class SensorCollector(
         telemetryBuffer.clear()
         lastFlushMs = System.currentTimeMillis()
 
-        // Registration, callbacks, flushes and service lifecycle all use the main looper.
-        onEventBatch(event)
+        // Only the Flutter EventChannel hop runs on the main looper.
+        mainHandler.post { onEventBatch(event) }
     }
 
-    private fun schedulePeriodicFlush() {
+    private fun schedulePeriodicFlush(handler: Handler) {
         handler.postDelayed({
             if (isRecording) {
                 flush()
-                schedulePeriodicFlush()
+                schedulePeriodicFlush(handler)
             }
         }, 10000)  // 10 seconds
     }

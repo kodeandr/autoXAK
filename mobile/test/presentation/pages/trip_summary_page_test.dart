@@ -182,6 +182,35 @@ void main() {
       expect(find.byKey(const Key('trip-summary-home')), findsOneWidget);
     });
 
+    testWidgets('a sub-minute trip shows seconds, never «0 мин»', (
+      tester,
+    ) async {
+      // Field report: a 38-second trip rendered «Длительность 0 мин» right next
+      // to «Простой 1 мин», which reads as "nothing was recorded".
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult: _encode(
+              overrides: {'duration_seconds': 38.0, 'traffic_jam_seconds': 0.0},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The duration cell must not collapse to «0 мин». «Простой» is a
+      // separate cell and legitimately reads «0 мин» here, so assert on the
+      // duration value itself rather than on the string globally.
+      expect(find.text('38 с'), findsOneWidget);
+      expect(find.text('Длительность'), findsOneWidget);
+      final durationCells = find.ancestor(
+        of: find.text('38 с'),
+        matching: find.byType(Column),
+      );
+      expect(durationCells, findsWidgets);
+    });
+
     testWidgets('missing server metrics stay «нет данных», never 0', (
       tester,
     ) async {
@@ -313,6 +342,27 @@ void main() {
       expect(find.text('Выгода сохранена'), findsOneWidget);
       expect(find.text('+10.50 ₽'), findsOneWidget);
     });
+
+    testWidgets(
+      'PENDING shows server status and reason instead of generic waiting',
+      (tester) async {
+        const diagnostic =
+            'Ошибка сервера (HTTP 500): storage temporarily unavailable';
+        await tester.pumpWidget(
+          _build(_row(status: 'PENDING', lastError: diagnostic)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(diagnostic), findsOneWidget);
+        expect(
+          find.text('Поездка сохранена на устройстве — ожидает отправки'),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('синхронизируется при появлении сети'),
+          findsNothing,
+        );
+      },
+    );
 
     testWidgets('FAILED_PERMANENT shows the Russian reason and retry', (
       tester,
@@ -479,11 +529,11 @@ void main() {
   });
 }
 
-String _encode() {
+String _encode({Map<String, Object?> overrides = const {}}) {
   // Hand-written JSON keeps the test independent of jsonEncode formatting.
   final buffer = StringBuffer('{');
   var first = true;
-  for (final entry in _serverResultJson.entries) {
+  for (final entry in {..._serverResultJson, ...overrides}.entries) {
     if (!first) buffer.write(',');
     first = false;
     buffer.write('"${entry.key}":');

@@ -298,11 +298,24 @@ class _PendingResult extends StatelessWidget {
           color: AppTheme.colorAccentYellow,
         ),
         const SizedBox(height: 16),
-        const Text(
-          'Поездка сохранена на устройстве — ожидает отправки',
+        Text(
+          row.lastError == null
+              ? 'Поездка сохранена на устройстве — ожидает отправки'
+              : 'Поездка сохранена на устройстве — ошибка отправки',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
         ),
+        if (row.lastError != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            row.lastError!,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: AppTheme.colorAccentRed,
+              fontSize: 13,
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         const Text(
           'Экономия ещё не рассчитана и не зачислена. Результат появится '
@@ -511,6 +524,9 @@ String _durationLabel(double seconds) {
   final total = seconds.round();
   final hours = total ~/ 3600;
   final minutes = (total % 3600) ~/ 60;
+  // A sub-minute trip used to round to «0 мин», which reads as "no trip was
+  // recorded" while «Простой» beside it showed 1 мин. Show seconds instead.
+  if (hours == 0 && minutes == 0) return '$total с';
   if (hours == 0) return '$minutes мин';
   return '$hours ч ${minutes.toString().padLeft(2, '0')} мин';
 }

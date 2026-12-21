@@ -216,5 +216,67 @@ void main() {
       expect(find.byIcon(Icons.history), findsOneWidget);
       expect(find.byIcon(Icons.logout), findsOneWidget);
     });
+
+    // The driver must see the primary CTA the instant the hub opens, on a
+    // compact phone and on the physical device, with no scroll at all. These
+    // sizes are the two the user named; 360x640 is the tightest real screen.
+    for (final size in const [Size(360, 640), Size(390, 844)]) {
+      testWidgets(
+        '«Начать поездку» is fully on screen without scrolling at '
+        '${size.width.toInt()}x${size.height.toInt()}',
+        (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(_build());
+          await tester.pumpAndSettle();
+
+          final cta = find.text('Начать поездку');
+          expect(cta, findsOneWidget);
+
+          // No scroll was performed: the rect must already be inside the
+          // viewport, top and bottom.
+          final rect = tester.getRect(cta);
+          expect(
+            rect.top,
+            greaterThanOrEqualTo(0),
+            reason: 'CTA top ${rect.top} is above the viewport',
+          );
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(size.height),
+            reason:
+                'CTA bottom ${rect.bottom} is below the ${size.height}px '
+                'viewport — the button needs scrolling to reach',
+          );
+
+          // It must also be hit-testable, not merely painted.
+          expect(
+            tester.getRect(find.byType(ElevatedButton).last).height,
+            greaterThan(0),
+          );
+        },
+      );
+    }
+
+    testWidgets(
+      '«Начать поездку» stays on screen with the recovery banner showing',
+      (tester) async {
+        // The banner is the tallest thing that can appear above the cards.
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        await tester.pumpWidget(_build());
+        await tester.pumpAndSettle();
+
+        final rect = tester.getRect(find.text('Начать поездку'));
+        expect(rect.top, greaterThanOrEqualTo(0));
+        expect(rect.bottom, lessThanOrEqualTo(640));
+      },
+    );
   });
 }

@@ -34,10 +34,13 @@ class TripMetrics {
   });
 }
 
+enum RecordingPhase { idle, collecting, stopping, saveFailed }
+
 class RecordingState {
   final String? sessionId;
   final String? userId;
-  final bool isRecording;
+  final RecordingPhase phase;
+  bool get isRecording => phase == RecordingPhase.collecting;
   final bool isBusy;
   final String? error;
   final TripMetrics metrics;
@@ -45,11 +48,14 @@ class RecordingState {
   const RecordingState({
     this.sessionId,
     this.userId,
-    this.isRecording = false,
+    bool isRecording = false,
+    RecordingPhase? phase,
     this.isBusy = false,
     this.error,
     this.metrics = const TripMetrics(),
-  });
+  }) : phase =
+           phase ??
+           (isRecording ? RecordingPhase.collecting : RecordingPhase.idle);
 }
 
 abstract class RecordingWakeLock {
@@ -114,6 +120,8 @@ class RecordingSessionController extends Notifier<RecordingState> {
   double _distanceKm = 0;
   int _bumps = 0;
   bool _recovered = false;
+  int? _stoppedAtMs;
+  bool _sensorsDrained = false;
 
   @override
   RecordingState build() {
@@ -148,7 +156,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
         recovered: recovered,
       );
     } catch (error) {
-      if (!state.isRecording) {
+      if (state.sessionId == null) {
         state = RecordingState(error: 'Не удалось начать запись: $error');
       }
       rethrow;
@@ -210,6 +218,8 @@ class RecordingSessionController extends Notifier<RecordingState> {
       await database.insertActiveTrip(trip);
     }
     _recovered = recovered != null;
+    _stoppedAtMs = null;
+    _sensorsDrained = false;
     _distanceKm = 0;
     _bumps = 0;
     _previousGps = null;
@@ -287,7 +297,11 @@ class RecordingSessionController extends Notifier<RecordingState> {
 
   TripMetrics _metrics() => TripMetrics(
     elapsedSeconds:
-        math.max(0, _elapsedBaseMs + _now() - _segmentStartMs) ~/ 1000,
+        math.max(
+          0,
+          _elapsedBaseMs + (_stoppedAtMs ?? _now()) - _segmentStartMs,
+        ) ~/
+        1000,
     distanceKm: _distanceKm,
     bumpCount: _bumps,
     gpsLocked:
@@ -352,7 +366,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
     state = RecordingState(
       sessionId: state.sessionId,
       userId: state.userId,
-      isRecording: state.isRecording,
+      phase: state.phase,
       isBusy: state.isBusy,
       error: state.error,
       metrics: _metrics(),
@@ -382,7 +396,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
     state = RecordingState(
       sessionId: state.sessionId,
       userId: state.userId,
-      isRecording: state.isRecording,
+      phase: state.phase,
       isBusy: state.isBusy,
       metrics: state.metrics,
       error: 'Ошибка записи: $error',
@@ -393,23 +407,27 @@ class RecordingSessionController extends Notifier<RecordingState> {
     final id = state.sessionId;
     final owner = state.userId;
     if (id == null || owner == null) return null;
+    _stoppedAtMs ??= _now();
+    _ticker?.cancel();
     state = RecordingState(
       sessionId: id,
       userId: owner,
-      isRecording: true,
+      phase: RecordingPhase.stopping,
       isBusy: true,
       metrics: _metrics(),
     );
     try {
-      await _repository!.stopListening();
-      _ticker?.cancel();
+      if (!_sensorsDrained) {
+        await _repository!.stopListening();
+        _sensorsDrained = true;
+      }
       await _wakeLock!.setEnabled(false);
       await _checkpoint;
       await _database!.finalizeActiveTripToPending(
         sessionId: id,
         userId: owner,
         endReason: 'user',
-        endedAtMs: _recovered ? null : _now(),
+        endedAtMs: _recovered ? null : _stoppedAtMs,
       );
       _repository?.dispose();
       _repository = null;
@@ -429,7 +447,7 @@ class RecordingSessionController extends Notifier<RecordingState> {
       state = RecordingState(
         sessionId: id,
         userId: owner,
-        isRecording: true,
+        phase: RecordingPhase.saveFailed,
         metrics: _metrics(),
         error: 'Не удалось сохранить поездку: $error',
       );

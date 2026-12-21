@@ -65,28 +65,44 @@ class DashboardPage extends ConsumerWidget {
               ),
             ],
           ),
-          body: SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _VehicleBanner(userId: session.userId),
-                  const SizedBox(height: 16),
-                  _SavingsCard(userId: session.userId),
-                  const SizedBox(height: 16),
-                  _RangeReserveCard(userId: session.userId),
-                  const SizedBox(height: 16),
-                  _ProgressCard(userId: session.userId),
-                  const SizedBox(height: 16),
-                  _TripCountCard(userId: session.userId),
-                  const SizedBox(height: 20),
-                  _buildStartTripButton(context, ref),
-                  const SizedBox(height: 16),
-                  _buildCrashRecoveryBanner(context, ref),
-                ],
+          // The start CTA lives in a fixed footer, not at the bottom of the
+          // scroll: the driver must see «Начать поездку» the instant the hub
+          // opens, on a 360x640 phone and on the physical device alike, even
+          // with a recovery banner and every card above it. Only the cards
+          // scroll.
+          body: Column(
+            children: [
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: () async {
+                    ref.invalidate(dashboardSnapshotProvider);
+                    ref.invalidate(dashboardProvider);
+                    ref.invalidate(recoverableSessionProvider);
+                    await ref.read(dashboardSnapshotProvider(session.userId).future);
+                  },
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildCrashRecoveryBanner(context, ref),
+                        _VehicleBanner(userId: session.userId),
+                        const SizedBox(height: 12),
+                        _SavingsCard(userId: session.userId),
+                        const SizedBox(height: 12),
+                        _RangeReserveCard(userId: session.userId),
+                        const SizedBox(height: 12),
+                        _ProgressCard(userId: session.userId),
+                        const SizedBox(height: 12),
+                        _TripCountCard(userId: session.userId),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            ),
+              _buildStartTripBar(context, ref),
+            ],
           ),
         );
       },
@@ -97,21 +113,39 @@ class DashboardPage extends ConsumerWidget {
     );
   }
 
-  Widget _buildStartTripButton(BuildContext context, WidgetRef ref) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: ref.watch(recordingSessionProvider).isBusy
-            ? null
-            : () async {
-                if (ref.read(recordingSessionProvider).isRecording) {
-                  context.go('/active_trip');
-                  return;
-                }
-                await context.push('/permissions');
-                if (context.mounted) ref.invalidate(recoverableSessionProvider);
-              },
-        child: const Text('Начать поездку'),
+  /// Fixed footer holding the primary CTA. Scrolling content above it never
+  /// pushes it off-screen.
+  Widget _buildStartTripBar(BuildContext context, WidgetRef ref) {
+    final recording = ref.watch(recordingSessionProvider);
+    final label = recording.isRecording ? 'К поездке' : 'Начать поездку';
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppTheme.colorBgRoot,
+        border: Border(top: BorderSide(color: AppTheme.colorBorderCard)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: recording.isBusy
+                  ? null
+                  : () async {
+                      if (ref.read(recordingSessionProvider).isRecording) {
+                        context.go('/active_trip');
+                        return;
+                      }
+                      await context.push('/permissions');
+                      if (context.mounted) {
+                        ref.invalidate(recoverableSessionProvider);
+                      }
+                    },
+              child: Text(label),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -256,7 +290,9 @@ class _VehicleBanner extends ConsumerWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.directions_car, color: AppTheme.colorAccentGreen),
+            // The web's card icons are lime; green/blue accents are reserved
+            // for status and do not exist in static/app.css.
+            const Icon(Icons.directions_car, color: AppTheme.colorAccentLime),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -369,7 +405,7 @@ class _RangeReserveCard extends ConsumerWidget {
     return _CardShell(
       child: Row(
         children: [
-          const Icon(Icons.local_gas_station, color: AppTheme.colorAccentBlue),
+          const Icon(Icons.local_gas_station, color: AppTheme.colorAccentLime),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -453,6 +489,9 @@ class _ProgressCard extends ConsumerWidget {
     final delta = data.delta;
 
     return [
+      // The score and the delta must share a 360px card. A Row sizes its
+      // children to their intrinsic width and overflows by ~76px at that
+      // width; Expanded lets the delta wrap instead of painting off-card.
       Row(
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
@@ -472,15 +511,17 @@ class _ProgressCard extends ConsumerWidget {
           ),
           if (delta != null) ...[
             const SizedBox(width: 12),
-            Text(
-              '${delta > 0 ? '+' : ''}${formatDecimal(delta)} пунктов',
-              style: TextStyle(
-                fontSize: 13,
-                color: delta > 0
-                    ? AppTheme.colorAccentGreen
-                    : delta < 0
-                    ? AppTheme.colorAccentRed
-                    : AppTheme.colorTextSecondary,
+            Expanded(
+              child: Text(
+                '${delta > 0 ? '+' : ''}${formatDecimal(delta)} пунктов',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: delta > 0
+                      ? AppTheme.colorAccentGreen
+                      : delta < 0
+                      ? AppTheme.colorAccentRed
+                      : AppTheme.colorTextSecondary,
+                ),
               ),
             ),
           ],

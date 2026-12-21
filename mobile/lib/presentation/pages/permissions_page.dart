@@ -28,6 +28,10 @@ class _PermissionsSheetState extends ConsumerState<PermissionsSheet>
   int? _androidSdk;
   String? _error;
 
+  /// Guards the "everything is already granted, skip the checklist" shortcut
+  /// so a lifecycle resume cannot start a second trip.
+  bool _autoStarted = false;
+
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   Permission get _motionPermission =>
@@ -88,6 +92,13 @@ class _PermissionsSheetState extends ConsumerState<PermissionsSheet>
         _statuses.addAll(statuses);
         _ignoringBatteryOptimizations = ignoringBattery;
       });
+      // Nothing left to ask for: do not make the driver walk a checklist they
+      // have already completed. Only auto-start once, and never while a
+      // permission dialog could still be on screen.
+      if (!_autoStarted && _allGranted && !_busy) {
+        _autoStarted = true;
+        if (mounted) await _startTrip();
+      }
     } catch (_) {
       if (mounted) {
         setState(

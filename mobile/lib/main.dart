@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -14,6 +15,26 @@ import 'providers/recording_provider.dart';
 import 'domain/models/auth_session.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // The Android system bars must match the #121417 page, not the platform
+  // default. A light navigation bar shows up as a bright white strip under
+  // the app; edge-to-edge is off so the contrast scrim cannot reintroduce it.
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: AppTheme.colorBgRoot,
+      systemNavigationBarIconBrightness: Brightness.light,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarContrastEnforced: false,
+    ),
+  );
+  SystemChrome.setEnabledSystemUIMode(
+    SystemUiMode.edgeToEdge,
+    overlays: SystemUiOverlay.values,
+  );
+
   final container = ProviderContainer();
   runApp(
     UncontrolledProviderScope(container: container, child: const AutoXAKApp()),

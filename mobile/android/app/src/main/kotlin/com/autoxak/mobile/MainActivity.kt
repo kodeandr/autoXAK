@@ -32,8 +32,7 @@ class MainActivity : FlutterActivity() {
                             result.error("invalid_session", "sessionId required", null)
                             return@setMethodCallHandler
                         }
-                        startRecording(sessionId)
-                        result.success(null)
+                        startRecording(sessionId, result)
                     }
                     "stopRecording" -> {
                         stopRecording()
@@ -89,8 +88,14 @@ class MainActivity : FlutterActivity() {
             })
     }
 
-    private fun startRecording(sessionId: String) {
-        RecordingForegroundService.startService(this, sessionId)
+    private fun startRecording(sessionId: String, result: MethodChannel.Result) {
+        RecordingForegroundService.startService(this, sessionId) { failure ->
+            if (failure == null) {
+                result.success(null)
+            } else {
+                result.error(failure.code, failure.message, null)
+            }
+        }
     }
 
     private fun stopRecording() {

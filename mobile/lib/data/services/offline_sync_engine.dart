@@ -529,17 +529,18 @@ class OfflineSyncEngine {
             reconcile: true,
           );
         }
-        return const _OpResult(
-          SyncOutcome.failedPermanent,
-          detail: 'Сервер отклонил завершение поездки: конфликт данных (409)',
+        return _classify(
+          e,
+          operation: 'Завершение поездки',
+          conflictIsPermanent: true,
         );
       }
       if (code == 409) {
-        return const _OpResult(
+        return _OpResult(
           SyncOutcome.failedPermanent,
           detail:
               'Сервер не принял завершение поездки после повторной '
-              'загрузки фрагментов (409)',
+              'загрузки фрагментов (HTTP 409): ${_detailOf(e)}',
         );
       }
       return _classify(
@@ -595,7 +596,6 @@ class OfflineSyncEngine {
         e,
         operation: 'Отправка сессии',
         conflictIsPermanent: true,
-        rawServerMessages: true,
       );
     }
   }
@@ -643,12 +643,6 @@ class OfflineSyncEngine {
       await _markV2Recorded(trip);
       return _OpResult.synced;
     } on DioException catch (e) {
-      if (e.response?.statusCode == 404) {
-        return const _OpResult(
-          SyncOutcome.failedPermanent,
-          detail: 'Серверная поездка не найдена у текущего владельца',
-        );
-      }
       return _classify(
         e,
         operation: 'Проверка поездки',
@@ -659,62 +653,50 @@ class OfflineSyncEngine {
 
   // ── error classification ─────────────────────────────────────
 
-  /// Translate one HTTP failure into the queue state machine.
-  ///
-  /// | status | meaning                                  | outcome         |
-  /// |--------|------------------------------------------|-----------------|
-  /// | 401    | session expired                          | authRequired    |
-  /// | 429    | rate limited (honour Retry-After)        | retryLater      |
-  /// | 5xx / —| transient                                | retryLater      |
-  /// | 409    | permanent conflict (or reconcile signal) | permanent/later |
-  /// | 400/422| validation                               | failedPermanent |
+  /// Translate HTTP failures into queue outcomes without calling a server
+  /// rejection an offline device. 401 pauses globally until re-authentication;
+  /// 408/429 and 5xx retry with backoff, other client errors are terminal.
   _OpResult _classify(
     DioException e, {
     required String operation,
     bool conflictIsPermanent = false,
-    bool rawServerMessages = false,
   }) {
     final code = e.response?.statusCode;
+    final diagnostic =
+        '$operation: Ошибка сервера (HTTP $code): ${_detailOf(e)}';
     if (code == 401) {
-      return const _OpResult(
+      return _OpResult(
         SyncOutcome.authRequired,
-        detail: 'Сессия истекла; требуется повторный вход',
+        detail: 'Сессия истекла; требуется повторный вход. $diagnostic',
       );
     }
     if (code == 429) {
       return _OpResult(
         SyncOutcome.retryLater,
-        detail: 'Сервер ограничил частоту запросов; повтор позже',
+        detail: '$diagnostic. Повтор позже',
         retryAfter: _retryAfterOf(e),
         rateLimited: true,
       );
     }
-    if (code == 400 || code == 422) {
-      final reason = _detailOf(e);
+    if (code == 409) {
       return _OpResult(
-        SyncOutcome.failedPermanent,
-        detail: rawServerMessages
-            ? '$operation отклонена сервером: $reason'
-            : '$operation: данные отклонены сервером ($code): $reason',
+        conflictIsPermanent
+            ? SyncOutcome.failedPermanent
+            : SyncOutcome.retryLater,
+        detail: '$diagnostic. Конфликт данных на сервере',
       );
     }
-    if (code == 409) {
-      if (!conflictIsPermanent) {
-        return const _OpResult(
-          SyncOutcome.retryLater,
-          detail: 'Конфликт состояния на сервере (409)',
-        );
-      }
+    if (code != null && code >= 400 && code < 500 && code != 408) {
       return _OpResult(
         SyncOutcome.failedPermanent,
-        detail: '$operation: конфликт данных на сервере (409): ${_detailOf(e)}',
+        detail: '$diagnostic. Данные отклонены сервером',
       );
     }
     return _OpResult(
       SyncOutcome.retryLater,
-      detail:
-          'Сеть или сервер недоступны '
-          '(${code == null ? 'нет соединения' : 'HTTP $code'})',
+      detail: code == null
+          ? 'Нет соединения с сервером; повтор позже'
+          : diagnostic,
     );
   }
 
@@ -780,8 +762,96 @@ class OfflineSyncEngine {
   }
 
   static String _detailOf(DioException e) {
-    // Validation responses can contain raw sensor input. Never persist them.
-    return 'HTTP ${e.response?.statusCode ?? 'error'}';
+    Object? data = e.response?.data;
+    // Dio normally decodes JSON. Accept bounded JSON strings too, but never
+    // stringify an arbitrary response map (validation input/ctx contain GPS).
+    if (data is String) {
+      if (data.length > 8192) {
+        data = null;
+      } else {
+        final text = data.trimLeft();
+        try {
+          data = jsonDecode(data);
+        } on FormatException {
+          // Malformed JSON must not fall back to raw validation input. Plain
+          // text reasons are allowed; HTML/proxy pages are filtered below.
+          if (text.startsWith('{') || text.startsWith('[')) data = null;
+        }
+      }
+    }
+    final reason = _reasonOf(data);
+    return reason.isEmpty ? 'Сервер не сообщил причину' : reason;
+  }
+
+  static String _reasonOf(Object? value, [int depth = 0]) {
+    if (depth > 2) return '';
+    if (value is String) return _redactReason(value);
+    if (value is Map) {
+      final detail = _reasonOf(value['detail'], depth + 1);
+      return detail.isNotEmpty
+          ? detail
+          : _reasonOf(value['message'], depth + 1);
+    }
+    if (value is List) {
+      final reasons = <String>[];
+      for (final item in value.take(3)) {
+        if (item is! Map || item['msg'] is! String) continue;
+        final message = _redactReason(item['msg'] as String);
+        if (message.isEmpty) continue;
+        final loc = item['loc'];
+        final path = loc is List
+            ? loc
+                  .take(8)
+                  .where(
+                    (part) =>
+                        part is int ||
+                        (part is String &&
+                            RegExp(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$')
+                                .hasMatch(part)),
+                  )
+                  .join('.')
+            : '';
+        reasons.add(path.isEmpty ? message : '$path: $message');
+      }
+      return _redactReason(reasons.join('; '));
+    }
+    return '';
+  }
+
+  static String _redactReason(String text) {
+    var safe = text.length > 8192 ? text.substring(0, 8192) : text;
+    if (RegExp(
+      r'<\s*(?:!doctype|html|body)',
+      caseSensitive: false,
+    ).hasMatch(safe)) {
+      return '';
+    }
+    safe = safe
+        .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
+        .replaceAll(
+          RegExp(r'\bBearer\s+[^\s,;]+', caseSensitive: false),
+          'Bearer [REDACTED]',
+        )
+        .replaceAll(
+          RegExp(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b'),
+          '[REDACTED]',
+        )
+        .replaceAll(
+          RegExp(
+            r'''["']?\b(?:authorization|(?:access_|refresh_)?token|password|secret|api[_-]?key|cookie|latitude|longitude|lat|lon|lng)\b["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)''',
+            caseSensitive: false,
+          ),
+          '[REDACTED]',
+        )
+        .replaceAll(
+          RegExp(r'https?://[^\s]+', caseSensitive: false),
+          '[REDACTED]',
+        )
+        .replaceAll(RegExp(r'\b[^\s@]+@[^\s@]+\.[^\s@]+\b'), '[REDACTED]')
+        .replaceAll(RegExp(r'[-+]?\b\d{1,3}\.\d{4,}\b'), '[REDACTED]')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return safe.length <= 400 ? safe : '${safe.substring(0, 399)}…';
   }
 }
 

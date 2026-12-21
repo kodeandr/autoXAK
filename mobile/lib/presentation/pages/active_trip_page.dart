@@ -113,8 +113,19 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
                             ),
                           ],
                           const SizedBox(height: 10),
+                          // Enabled while collecting, and again after a failed
+                          // save so the swipe is the retry. Sensors are
+                          // already off in that state, so the label says so.
                           SwipeToStopRail(
-                            enabled: recording.isRecording && !recording.isBusy,
+                            enabled:
+                                (recording.isRecording ||
+                                    recording.phase ==
+                                        RecordingPhase.saveFailed) &&
+                                !recording.isBusy,
+                            idleLabel:
+                                recording.phase == RecordingPhase.saveFailed
+                                ? 'Свайп, чтобы повторить сохранение'
+                                : null,
                             onStop: _stopTrip,
                           ),
                         ],
@@ -134,14 +145,20 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     final metrics = recording.metrics;
     final minutes = (metrics.elapsedSeconds ~/ 60).toString().padLeft(2, '0');
     final seconds = (metrics.elapsedSeconds % 60).toString().padLeft(2, '0');
-    final status = recording.isBusy
-        ? 'Обработка поездки…'
-        : recording.isRecording
-        ? 'Поездка активна'
-        : 'Нет активной поездки';
-    final statusColor = recording.isRecording
-        ? AppTheme.colorAccentGreen
-        : AppTheme.colorTextSecondary;
+    // Never claim the sensors are still recording after they stopped: a
+    // failed save is its own state, and the driver needs to know the trip is
+    // safe on the device rather than still being captured.
+    final status = switch (recording.phase) {
+      RecordingPhase.saveFailed => 'Запись остановлена. Поездка не сохранена — повторите',
+      RecordingPhase.stopping => 'Обработка поездки…',
+      RecordingPhase.collecting => 'Поездка активна',
+      RecordingPhase.idle => 'Нет активной поездки',
+    };
+    final statusColor = switch (recording.phase) {
+      RecordingPhase.collecting => AppTheme.colorAccentGreen,
+      RecordingPhase.saveFailed => AppTheme.colorAccentRed,
+      _ => AppTheme.colorTextSecondary,
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -7,10 +7,19 @@ import 'theme.dart';
 /// A deliberate, release-to-confirm stop control. The callback owns persistence
 /// and navigation; a failed callback unlocks the rail for another attempt.
 class SwipeToStopRail extends StatefulWidget {
-  const SwipeToStopRail({super.key, required this.onStop, this.enabled = true});
+  const SwipeToStopRail({
+    super.key,
+    required this.onStop,
+    this.enabled = true,
+    this.idleLabel,
+  });
 
   final Future<void> Function() onStop;
   final bool enabled;
+
+  /// Replaces «Свайп для завершения» when the action is something other than
+  /// stopping — e.g. retrying a failed save, where the sensors are already off.
+  final String? idleLabel;
 
   @override
   State<SwipeToStopRail> createState() => _SwipeToStopRailState();
@@ -118,7 +127,7 @@ class _SwipeToStopRailState extends State<SwipeToStopRail>
                   ? 'Поездка завершена'
                   : ready
                   ? 'Отпустите для остановки'
-                  : 'Свайп для завершения';
+                  : widget.idleLabel ?? 'Свайп для завершения';
 
               // Reserve a whole thumb at the resting end. Hide the label while
               // the moving thumb crosses its safe area instead of painting text

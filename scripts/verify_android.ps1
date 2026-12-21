@@ -199,26 +199,35 @@ function Find-LimeButton([string]$PngPath) {
     } finally { $bmp.Dispose() }
 }
 
-# Is the welcome screen still on top? It is the only screen with a wide lime
-# button, so a wide lime band is the honest test. The dashboard keeps the small
-# lime logo, which is far narrower than the button.
+# Is the welcome screen still on top?
+#
+# A wide lime band alone no longer answers this: the dashboard now pins a
+# full-width lime «Начать поездку» CTA to the bottom, so both screens have one.
+# What separates them is *where* the band is. On the welcome screen the lime
+# buttons sit in the lower-middle of a screen whose top is empty (the hero);
+# on the dashboard the CTA is the last thing above the system bar, with the
+# lime logo nowhere near full width. So: a wide lime run in the bottom 15% of
+# the screen means we have left the welcome screen.
 function Test-WelcomeScreen([string]$PngPath) {
     Add-Type -AssemblyName System.Drawing
     $bmp = [System.Drawing.Bitmap]::FromFile($PngPath)
     try {
-        $widest = 0
-        for ($y = 0; $y -lt $bmp.Height; $y += 4) {
-            $run = 0
-            for ($x = 0; $x -lt $bmp.Width; $x += 2) {
+        $w = $bmp.Width; $h = $bmp.Height
+        $bottomStart = [int]($h * 0.85)
+        $bottomEnd = [int]($h * 0.98)
+        for ($y = $bottomStart; $y -lt $bottomEnd; $y += 2) {
+            $run = 0; $widest = 0
+            for ($x = 0; $x -lt $w; $x += 2) {
                 $c = $bmp.GetPixel($x, $y)
                 if ($c.R -gt 190 -and $c.R -lt 230 -and $c.G -gt 230 -and $c.B -gt 60 -and $c.B -lt 120) {
                     $run++
                     if ($run -gt $widest) { $widest = $run }
                 } else { $run = 0 }
             }
+            # A full-width lime CTA pinned at the bottom = dashboard reached.
+            if ($widest -gt 120) { return $false }
         }
-        # The button spans most of the 720 px width; the logo is ~60 px wide.
-        return ($widest -gt 120)
+        return $true
     } finally { $bmp.Dispose() }
 }
 
@@ -257,21 +266,51 @@ if ($leftWelcome) {
 # the trip CTA is on screen, which only exists on the authenticated dashboard.
 $dashboardShot = Join-Path $ArtifactDir 'android_dashboard.png'
 Save-Screenshot $dashboardShot
+
+# The primary CTA is a full-width lime button pinned to the bottom of the
+# dashboard. A release build exposes no text, so measure the pixels: a wide
+# lime run in the lower third means «Начать поездку» is visible WITHOUT
+# scrolling. That is the exact property the user asked for, and it is the one
+# a white system bar or a reflow would break.
+function Test-PinnedLimeCta([string]$PngPath) {
+    Add-Type -AssemblyName System.Drawing
+    $bmp = [System.Drawing.Bitmap]::FromFile($PngPath)
+    try {
+        $w = $bmp.Width; $h = $bmp.Height
+        # Skip the last ~2% of rows: that is the gesture bar, never the button.
+        $lowerStart = [int]($h * 0.60)
+        $lowerEnd = [int]($h * 0.98)
+        for ($y = $lowerStart; $y -lt $lowerEnd; $y += 2) {
+            $run = 0; $widest = 0
+            for ($x = 0; $x -lt $w; $x += 2) {
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.R -gt 190 -and $c.R -lt 230 -and $c.G -gt 230 -and $c.B -gt 60 -and $c.B -lt 120) {
+                    $run++
+                    if ($run -gt $widest) { $widest = $run }
+                } else { $run = 0 }
+            }
+            # The CTA spans most of the width; a stray lime glyph is far narrower.
+            if ($widest -gt 120) { return @{ Row = $y; Width = $widest; Height = $h } }
+        }
+        return $null
+    } finally { $bmp.Dispose() }
+}
+
 $hasCta = $false
 for ($attempt = 1; $attempt -le 6 -and -not $hasCta; $attempt++) {
-    $dump = Invoke-Native { & $adb -s $serial shell uiautomator dump /sdcard/d.xml 2>&1 }
-    Invoke-Native { & $adb -s $serial pull /sdcard/d.xml (Join-Path $ArtifactDir 'dashboard_ui.xml') *> $null }
-    $uiFile = Join-Path $ArtifactDir 'dashboard_ui.xml'
-    if (Test-Path $uiFile) {
-        $uiText = Get-Content -Raw $uiFile
-        # Release builds hide text from the tree; a clickable node over the CTA
-        # region is the strongest signal available. Accept either.
-        if ($uiText -match 'Начать поездку' -or $uiText -match 'android.widget.Button') { $hasCta = $true }
+    $cta = Test-PinnedLimeCta $dashboardShot
+    if ($cta) {
+        $hasCta = $true
+        $pct = [math]::Round(100.0 * $cta.Row / $cta.Height, 1)
+        Pass "«Начать поездку» visible without scrolling: lime CTA at row $($cta.Row) of $($cta.Height) ($pct% down), $($cta.Width) samples wide"
+    } else {
+        Start-Sleep -Seconds 2
+        Save-Screenshot $dashboardShot
     }
-    if (-not $hasCta) { Start-Sleep -Seconds 2 }
 }
-if ($hasCta) { Pass 'Dashboard controls are present' }
-else { Write-Host '  [NOTE] Release build exposes no text nodes; judge the dashboard from android_dashboard.png' -ForegroundColor Yellow }
+if (-not $hasCta) {
+    Fail 'the lime «Начать поездку» CTA is not visible in the lower screen of android_dashboard.png without scrolling'
+}
 
 # ------------------------------------------------------------- 9. logcat
 Step '9. logcat must be free of network and crash errors'

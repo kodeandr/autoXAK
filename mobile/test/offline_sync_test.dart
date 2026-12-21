@@ -626,6 +626,233 @@ void main() {
       await db.close();
     });
 
+    for (final code in [403, 404]) {
+      for (final operation in ['create', 'chunk', 'complete', 'v1']) {
+        test(
+          'HTTP $code at $operation is terminal and never auto-retries',
+          () async {
+            _stubHappyPath(apiV2, apiV1);
+            final error = _dioError(
+              code,
+              data: {'detail': 'Access denied for this trip'},
+            );
+            switch (operation) {
+              case 'create':
+                when(
+                  () => apiV2.createTrip(
+                    tripId: any(named: 'tripId'),
+                    startedAtMs: any(named: 'startedAtMs'),
+                    vehicle: any(named: 'vehicle'),
+                    device: any(named: 'device'),
+                  ),
+                ).thenThrow(error);
+              case 'chunk':
+                when(
+                  () => apiV2.uploadChunk(
+                    tripId: any(named: 'tripId'),
+                    sequence: any(named: 'sequence'),
+                    payload: any(named: 'payload'),
+                  ),
+                ).thenThrow(error);
+              case 'complete':
+                when(
+                  () => apiV2.completeTrip(
+                    tripId: any(named: 'tripId'),
+                    endedAtMs: any(named: 'endedAtMs'),
+                    chunkCount: any(named: 'chunkCount'),
+                    endReason: any(named: 'endReason'),
+                  ),
+                ).thenThrow(error);
+              case 'v1':
+                when(
+                  () => apiV1.submitSession(
+                    sessionId: any(named: 'sessionId'),
+                    userId: any(named: 'userId'),
+                    carId: any(named: 'carId'),
+                    telemetryStream: any(named: 'telemetryStream'),
+                    rawRecording: any(named: 'rawRecording'),
+                  ),
+                ).thenThrow(error);
+            }
+            await _queueTrip(db);
+            await engine.sync();
+            final failed = await db.getPendingTrip('trip-001', userId: _user);
+            expect(failed!.status, 'FAILED_PERMANENT');
+            expect(failed.lastError, contains('HTTP $code'));
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await engine.sync();
+            expect(
+              (await db.getPendingTrip(
+                'trip-001',
+                userId: _user,
+              ))!.uploadAttempts,
+              1,
+            );
+          },
+        );
+      }
+    }
+
+    for (final code in [422, 500]) {
+      for (final format in ['detail', 'message', 'validation']) {
+        test('HTTP $code preserves bounded redacted $format server reason', () async {
+          engine.dispose();
+          engine = OfflineSyncEngine(
+            db: db,
+            userId: _user,
+            token: testJwt(_user),
+            apiV2: apiV2,
+            apiV1: apiV1,
+            backoff: (_) => const Duration(hours: 1),
+          );
+          const reason = 'Point timestamp is outside the recording interval';
+          final data = format == 'validation'
+              ? {
+                  'detail': [
+                    {
+                      'loc': ['body', 'gps', 0, 'timestamp_ms'],
+                      'msg': reason,
+                      'input': {
+                        'latitude': 55.7558123,
+                        'token': 'raw-input-secret',
+                      },
+                      'ctx': {'secret': 'raw-context-secret'},
+                    },
+                  ],
+                }
+              : {
+                  format:
+                      '$reason; token=private-token; Bearer private-bearer; '
+                      'latitude=55.7558123 longitude=37.6173456; ${'x' * 1000}',
+                };
+          _stubHappyPath(apiV2, apiV1);
+          when(
+            () => apiV1.submitSession(
+              sessionId: any(named: 'sessionId'),
+              userId: any(named: 'userId'),
+              carId: any(named: 'carId'),
+              telemetryStream: any(named: 'telemetryStream'),
+              rawRecording: any(named: 'rawRecording'),
+            ),
+          ).thenThrow(_dioError(code, data: data));
+          await _queueTrip(db, chunkCount: 1, motionPerChunk: 1);
+          await engine.sync();
+          final failed = await db.getPendingTrip('trip-001', userId: _user);
+          final diagnostic = failed!.lastError!;
+          expect(diagnostic, contains(reason));
+          expect(diagnostic, contains('HTTP $code'));
+          expect(diagnostic.length, lessThanOrEqualTo(600));
+          for (final secret in [
+            'private-token',
+            'private-bearer',
+            '55.7558123',
+            '37.6173456',
+            'raw-input-secret',
+            'raw-context-secret',
+          ]) {
+            expect(diagnostic, isNot(contains(secret)));
+          }
+          if (format == 'validation') {
+            expect(diagnostic, contains('body.gps.0.timestamp_ms'));
+          }
+          expect(failed.status, code == 422 ? 'FAILED_PERMANENT' : 'PENDING');
+          expect(
+            diagnostic,
+            isNot(contains('синхронизируется при появлении сети')),
+          );
+        });
+      }
+    }
+
+    for (final reconcile in [false, true]) {
+      test(
+        '409 completion keeps server reason after reconcile=$reconcile',
+        () async {
+          _stubHappyPath(apiV2, apiV1);
+          final reason = reconcile
+              ? 'Upload every chunk from 0 through chunk_count - 1 before completion'
+              : 'Completion conflicts with the stored end timestamp';
+          when(
+            () => apiV2.completeTrip(
+              tripId: any(named: 'tripId'),
+              endedAtMs: any(named: 'endedAtMs'),
+              chunkCount: any(named: 'chunkCount'),
+              endReason: any(named: 'endReason'),
+            ),
+          ).thenThrow(_dioError(409, data: {'detail': reason}));
+          await _queueTrip(db);
+          await engine.sync();
+          final failed = await db.getPendingTrip('trip-001', userId: _user);
+          expect(failed!.lastError, contains(reason));
+          expect(failed.lastError, contains('HTTP 409'));
+          expect(failed.status, 'FAILED_PERMANENT');
+          verify(
+            () => apiV2.completeTrip(
+              tripId: any(named: 'tripId'),
+              endedAtMs: any(named: 'endedAtMs'),
+              chunkCount: any(named: 'chunkCount'),
+              endReason: any(named: 'endReason'),
+            ),
+          ).called(reconcile ? 2 : 1);
+        },
+      );
+    }
+
+    test('raw 409 reconciliation 404 keeps server status and reason', () async {
+      _stubHappyPath(apiV2, apiV1);
+      when(
+        () => apiV1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenThrow(_dioError(409));
+      when(() => apiV2.getTripDetails(any())).thenThrow(
+        _dioError(
+          404,
+          data: {'message': 'Recording not found for this account'},
+        ),
+      );
+      await _queueTrip(db, chunkCount: 1, motionPerChunk: 1);
+      await engine.sync();
+      final failed = await db.getPendingTrip('trip-001', userId: _user);
+      expect(
+        failed!.lastError,
+        contains('Recording not found for this account'),
+      );
+      expect(failed.lastError, contains('HTTP 404'));
+      expect(failed.status, 'FAILED_PERMANENT');
+    });
+
+    test('oversized JSON response never leaks raw validation input', () async {
+      _stubHappyPath(apiV2, apiV1);
+      when(
+        () => apiV1.submitSession(
+          sessionId: any(named: 'sessionId'),
+          userId: any(named: 'userId'),
+          carId: any(named: 'carId'),
+          telemetryStream: any(named: 'telemetryStream'),
+          rawRecording: any(named: 'rawRecording'),
+        ),
+      ).thenThrow(
+        _dioError(
+          422,
+          data: jsonEncode({
+            'input': {'recording': 'private-recording-data'},
+            'detail': 'x' * 9000,
+          }),
+        ),
+      );
+      await _queueTrip(db, chunkCount: 1, motionPerChunk: 1);
+      await engine.sync();
+      final failed = await db.getPendingTrip('trip-001', userId: _user);
+      expect(failed!.lastError, isNot(contains('private-recording-data')));
+      expect(failed.lastError, contains('HTTP 422'));
+      expect(failed.lastError!.length, lessThanOrEqualTo(600));
+    });
+
     test(
       '401 pauses the queue, keeps PENDING, and resumes after auth',
       () async {

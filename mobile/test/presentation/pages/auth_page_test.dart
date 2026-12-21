@@ -33,7 +33,7 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.tap(find.text('Начать как гость'));
+      await tester.tap(find.text('Продолжить как гость'));
       await tester.pump();
       expect(tester.widget<PopScope>(find.byType(PopScope)).canPop, isFalse);
       expect(
@@ -60,9 +60,11 @@ void main() {
         ),
       );
 
-      expect(find.text('Начать как гость'), findsOneWidget);
-      expect(find.text('Вход'), findsOneWidget);
-      expect(find.text('Регистрация'), findsOneWidget);
+      // Copy matches static/login.html exactly: lime guest CTA, a dark «Войти»
+      // button, and a lime text link to register.
+      expect(find.text('Продолжить как гость'), findsOneWidget);
+      expect(find.text('Войти'), findsOneWidget);
+      expect(find.text('Зарегистрироваться'), findsOneWidget);
     });
 
     testWidgets('Login screen shows login form', (WidgetTester tester) async {
