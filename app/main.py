@@ -504,6 +504,12 @@ async def setup_page():
     return FileResponse(_resolve_static_file("setup.html"), headers=NO_STORE_HEADERS)
 
 
+@app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
+async def privacy_page():
+    """152-ФЗ notice. The Android app links here, so it must never 404."""
+    return FileResponse(_resolve_static_file("privacy.html"), headers=NO_STORE_HEADERS)
+
+
 @app.get("/sw.js", include_in_schema=False)
 def service_worker():
     return FileResponse(_resolve_static_file("sw.js"), media_type="application/javascript", headers={"Service-Worker-Allowed": "/", **NO_STORE_HEADERS})
@@ -632,6 +638,31 @@ def _is_uuid(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+# An offline trip is uploaded hours after it was driven, so the server clock is
+# the wrong answer for "when did this happen". The device's own started_at_ms is
+# right — but only if it is plausible. A phone with a broken clock must not be
+# able to file a trip in 1970 or in the future, because History and Progress
+# bucket trips by created_at.
+TRIP_START_MAX_AGE = timedelta(days=30)
+TRIP_START_MAX_FUTURE_SKEW = timedelta(minutes=10)
+
+
+def _trip_start_utc(started_at_ms: int | None) -> datetime:
+    """Trip start from the device clock, or 'now' when it is not trustworthy."""
+    if not started_at_ms:
+        return datetime.now(timezone.utc)
+    try:
+        started = datetime.fromtimestamp(started_at_ms / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if started > now + TRIP_START_MAX_FUTURE_SKEW:
+        return now
+    if started < now - TRIP_START_MAX_AGE:
+        return now
+    return started
 
 
 def _stored_trip_result(trip: Trip) -> ExtendedTripCalculationResult:
@@ -1143,7 +1174,7 @@ async def process_telemetry_session(
         )
 
         if payload.raw_recording is not None:
-            new_trip.created_at = datetime.fromtimestamp(payload.raw_recording.started_at_ms / 1000, tz=timezone.utc)
+            new_trip.created_at = _trip_start_utc(payload.raw_recording.started_at_ms)
         new_trip.calculation_result = calculation.model_dump(mode="json")
         await _persist_math_evidence(db,payload,parsed_uuid,reference_evaluation)
         await db.commit()

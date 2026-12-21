@@ -44,6 +44,20 @@ $failures = [System.Collections.Generic.List[string]]::new()
 $tempCluster = $null
 $server = $null
 
+# tests/test_staging_deployment.py shells out to 'openssl'. Windows ships none,
+# so a plain PowerShell session cannot find it and the test fails for a reason
+# that says nothing about the product. Git for Windows bundles one; put it on
+# PATH once here instead of asking the operator to fix PATH by hand.
+function Add-GitUsrBinToPath {
+    $gitUsrBin = 'C:\Program Files\Git\usr\bin'
+    if (-not (Test-Path (Join-Path $gitUsrBin 'openssl.exe'))) { return $false }
+    $segments = $env:PATH -split ';'
+    if ($segments -contains $gitUsrBin) { return $true }
+    $env:PATH = "$gitUsrBin;$env:PATH"
+    return $true
+}
+$opensslOnPath = Add-GitUsrBinToPath
+
 function Step([string]$name) { Write-Host "`n=== $name ===" -ForegroundColor Cyan }
 function Pass([string]$msg) { Write-Host "  [PASS] $msg" -ForegroundColor Green }
 function Fail([string]$msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red; $script:failures.Add($msg) }
@@ -175,6 +189,8 @@ try {
         if ($env:OS -eq 'Windows_NT') {
             foreach ($test in $windowsOnlySkips) { $ignoreArgs += @('--deselect', $test) }
         }
+        if ($opensslOnPath) { Write-Host "  openssl: $((Get-Command openssl -ErrorAction SilentlyContinue).Source)" -ForegroundColor DarkGray }
+        else { Write-Host '  openssl: not found - staging cert fixtures will fail' -ForegroundColor Yellow }
         & $python -m pytest -q @ignoreArgs 2>&1 | Tee-Object -FilePath (Join-Path $ArtifactDir 'pytest.txt') | Out-Null
         $pytestExit = $LASTEXITCODE
         Get-Content (Join-Path $ArtifactDir 'pytest.txt') -Tail 25
