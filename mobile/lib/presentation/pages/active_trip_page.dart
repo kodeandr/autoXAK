@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../env.dart';
 import '../../providers/recording_provider.dart';
+import '../../providers/sync_provider.dart';
+import '../widgets/figma_kit.dart';
 import '../widgets/swipe_to_stop_rail.dart';
 import '../widgets/theme.dart';
 
@@ -64,84 +66,126 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     }
   }
 
+  /// The perimeter colour mirrors driving smoothness: green while the trip is
+  /// calm, yellow once bumps accumulate, red when the ride is rough.
+  Color _glowColor(TripMetrics metrics) {
+    final elapsed = metrics.elapsedSeconds;
+    if (elapsed <= 0) return AppTheme.colorAccentGreen;
+    // Bumps per minute, the same shape the web HUD uses to pick its state.
+    final perMinute = metrics.bumpCount / (elapsed / 60.0);
+    if (perMinute >= 6) return AppTheme.colorAccentRed;
+    if (perMinute >= 2) return AppTheme.colorAccentYellow;
+    return AppTheme.colorAccentGreen;
+  }
+
   @override
   Widget build(BuildContext context) {
     final recording = ref.watch(recordingSessionProvider);
     final metrics = recording.metrics;
     final error = _localError ?? recording.error;
+    final glow = _glowColor(metrics);
+    final online =
+        ref.watch(syncStatusLabelProvider).asData?.value != 'Офлайн: 0';
 
     return Scaffold(
       backgroundColor: AppTheme.colorBgRoot,
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppTheme.pageMargin),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildTopBlock(recording),
-                      const SizedBox(height: 20),
-                      _buildSavingsBlock(metrics),
-                      const SizedBox(height: 20),
-                      Column(
+      body: Stack(
+        children: [
+          // The coloured perimeter: a 3.5px border plus an inset glow, exactly
+          // as `.active-trip-screen.glow-*` paints it.
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: glow, width: 3.5),
+                  boxShadow: [
+                    BoxShadow(
+                      color: glow.withValues(alpha: 0.16),
+                      blurRadius: 24,
+                      spreadRadius: 0,
+                      blurStyle: BlurStyle.inner,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 22, 16, 22),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  return SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: constraints.maxHeight,
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _buildLiveMetrics(metrics),
-                          if (error != null) ...[
-                            const SizedBox(height: 10),
-                            _buildError(error),
-                          ],
-                          if (AppEnvironment.enableDemoSimulator) ...[
-                            const SizedBox(height: 10),
-                            OutlinedButton.icon(
-                              onPressed:
-                                  recording.isRecording &&
-                                      !recording.isBusy &&
-                                      !_simulating
-                                  ? _simulateBump
-                                  : null,
-                              icon: const Icon(
-                                Icons.science_outlined,
-                                size: 18,
-                              ),
-                              label: const Text('Тест: неровность'),
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          // Enabled while collecting, and again after a failed
-                          // save so the swipe is the retry. Sensors are
-                          // already off in that state, so the label says so.
-                          SwipeToStopRail(
-                            enabled:
-                                (recording.isRecording ||
+                          _buildTopBlock(recording, online: online),
+                          const SizedBox(height: 20),
+                          _buildSavingsBlock(metrics),
+                          const SizedBox(height: 20),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildLiveMetrics(metrics),
+                              const SizedBox(height: 10),
+                              _buildSmoothnessBar(metrics),
+                              if (error != null) ...[
+                                const SizedBox(height: 10),
+                                _buildError(error),
+                              ],
+                              if (AppEnvironment.enableDemoSimulator) ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed:
+                                      recording.isRecording &&
+                                          !recording.isBusy &&
+                                          !_simulating
+                                      ? _simulateBump
+                                      : null,
+                                  icon: const Icon(
+                                    Icons.science_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Тест: неровность'),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              // Enabled while collecting, and again after a
+                              // failed save so the swipe is the retry.
+                              SwipeToStopRail(
+                                enabled:
+                                    (recording.isRecording ||
+                                        recording.phase ==
+                                            RecordingPhase.saveFailed) &&
+                                    !recording.isBusy,
+                                idleLabel:
                                     recording.phase ==
-                                        RecordingPhase.saveFailed) &&
-                                !recording.isBusy,
-                            idleLabel:
-                                recording.phase == RecordingPhase.saveFailed
-                                ? 'Свайп, чтобы повторить сохранение'
-                                : null,
-                            onStop: _stopTrip,
+                                        RecordingPhase.saveFailed
+                                    ? 'Свайп, чтобы повторить сохранение'
+                                    : null,
+                                onStop: _stopTrip,
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-              );
-            },
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
 
-  Widget _buildTopBlock(RecordingState recording) {
+  Widget _buildTopBlock(RecordingState recording, {required bool online}) {
     final metrics = recording.metrics;
     final minutes = (metrics.elapsedSeconds ~/ 60).toString().padLeft(2, '0');
     final seconds = (metrics.elapsedSeconds % 60).toString().padLeft(2, '0');
@@ -187,29 +231,22 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
           ],
         ),
         const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          decoration: BoxDecoration(
-            color: AppTheme.colorBgCard,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppTheme.colorBorderCard),
-          ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.location_on_outlined,
-                size: 18,
-                color: AppTheme.colorTextSecondary,
+        Row(
+          children: [
+            Expanded(
+              child: _SensorPill(
+                icon: online ? Icons.wifi : Icons.wifi_off,
+                label: online ? 'Интернет\nподключен' : 'Интернет\nне подключен',
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  metrics.gpsLocked ? 'GPS\nподключен' : 'GPS\nпоиск…',
-                  style: Theme.of(context).textTheme.labelMedium,
-                ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _SensorPill(
+                icon: Icons.location_on_outlined,
+                label: metrics.gpsLocked ? 'GPS\nподключен' : 'GPS\nпоиск…',
               ),
-            ],
-          ),
+            ),
+          ],
         ),
         const SizedBox(height: 4),
         const Text(
@@ -223,15 +260,15 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
 
   Widget _buildSavingsBlock(TripMetrics metrics) {
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: 24),
+      padding: const EdgeInsets.symmetric(vertical: 24),
       child: Column(
         children: [
-          Text(
+          const Text(
             'Расчетная экономия',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 14, color: AppTheme.colorTextSecondary),
           ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
           // No locally invented economy: the server calculates the trip result.
           FittedBox(
             fit: BoxFit.scaleDown,
@@ -240,8 +277,8 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
               style: AppTheme.tripSavingsStyle,
             ),
           ),
-          SizedBox(height: 10),
-          Text(
+          const SizedBox(height: 10),
+          const Text(
             'Оценка ожидает расчета на сервере',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -263,7 +300,7 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
           child: _buildMetricCell(
             icon: Icons.route_outlined,
             label: 'Дистанция',
-            value: '${metrics.distanceKm.toStringAsFixed(2)} км',
+            value: formatDistanceKm(metrics.distanceKm),
           ),
         ),
         const SizedBox(width: 10),
@@ -310,6 +347,54 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     );
   }
 
+  /// `smoothness-bar`: «Индекс плавности» on the left, the score on the right.
+  Widget _buildSmoothnessBar(TripMetrics metrics) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      decoration: BoxDecoration(
+        color: AppTheme.colorBgCard,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        border: Border.all(color: AppTheme.colorBorderCard),
+      ),
+      child: Row(
+        children: [
+          const Flexible(
+            child: Text(
+              'Индекс плавности',
+              style: TextStyle(
+                fontSize: 13.5,
+                color: AppTheme.colorTextSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              '${_smoothnessScore(metrics)}/100',
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A live smoothness estimate from the bump rate: a calm trip stays at 100,
+  /// each bump per minute costs points, floored so the scale never inverts.
+  int _smoothnessScore(TripMetrics metrics) {
+    final elapsed = metrics.elapsedSeconds;
+    if (elapsed <= 0) return 100;
+    final perMinute = metrics.bumpCount / (elapsed / 60.0);
+    return (100 - perMinute * 8).round().clamp(0, 100);
+  }
+
   Widget _buildError(String message) {
     return Semantics(
       liveRegion: true,
@@ -337,6 +422,42 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// `sensor-pill`: a `#1C1E22` rounded pill with an icon and two-line label.
+class _SensorPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _SensorPill({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: AppTheme.colorBgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.colorBorderCard),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: AppTheme.colorTextSecondary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                height: 1.25,
+                color: AppTheme.colorTextPrimary,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

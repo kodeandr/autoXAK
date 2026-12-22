@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/presentation/pages/dashboard_page.dart';
+import 'package:mobile/presentation/widgets/app_bottom_nav_bar.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/domain/models/auth_session.dart';
 import 'package:mobile/domain/models/dashboard_snapshot.dart';
@@ -115,15 +116,33 @@ class _EmptyVehicleNotifier extends VehicleNotifier {
 
 void main() {
   group('DashboardPage', () {
-    testWidgets('renders live /dashboard values', (tester) async {
+    testWidgets('renders live /dashboard values in the Figma cockpit', (
+      tester,
+    ) async {
       await tester.pumpWidget(_build());
       await tester.pumpAndSettle();
 
-      expect(find.text('Моя экономия'), findsOneWidget);
-      expect(find.text('+1 284,5 ₽'), findsOneWidget);
-      expect(find.text('За месяц: +318,3 ₽'), findsOneWidget);
-      expect(find.text('Банк автономности'), findsOneWidget);
-      expect(find.text('46,5 км'), findsOneWidget);
+      // The hero card is «Расчётная экономия», lime and signed. The format is
+      // the web's `formatCockpitSavings`: a whole number drops its decimals,
+      // anything else keeps one or two (`+203.50 ₽`).
+      expect(find.text('Расчётная экономия'), findsOneWidget);
+      expect(find.text('+1284.5 ₽'), findsOneWidget);
+      // The explanatory caption is always present.
+      expect(
+        find.text(
+          'Модельная оценка относительно базового лихача, а не начисление денег.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('История поездок'), findsOneWidget);
+      // With trips in the base the empty-trip line must not appear.
+      expect(
+        find.text('Расчётная экономия появится после поездки'),
+        findsNothing,
+      );
+      // The removed «Банк автономности» card stays gone.
+      expect(find.text('Банк автономности'), findsNothing);
+      expect(find.text('46,5 км'), findsNothing);
       expect(find.text('Поездок в базе'), findsOneWidget);
       expect(find.text('27'), findsOneWidget);
     });
@@ -135,94 +154,139 @@ void main() {
       expect(find.text('Мой прогресс'), findsOneWidget);
       expect(find.text('78,4'), findsOneWidget);
       expect(find.text('+7,4 пунктов'), findsOneWidget);
-      expect(find.text('Поездок за неделю: 9'), findsOneWidget);
     });
 
-    testWidgets('never shows the removed hardcoded placeholders', (
+    testWidgets('no «Совершите поездку» text when trips > 0', (tester) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
+
+      // The contradictory empty-state copy belongs only to a driver with no
+      // trips at all.
+      expect(
+        find.text(
+          'Недостаточно данных. Совершите поездку, чтобы увидеть прогресс.',
+        ),
+        findsNothing,
+      );
+      expect(find.textContaining('Совершите поездку'), findsNothing);
+    });
+
+    testWidgets('shows the comparison model and no autonomy bank', (
       tester,
     ) async {
       await tester.pumpWidget(_build());
       await tester.pumpAndSettle();
 
-      expect(find.text('450 ₽'), findsNothing);
-      expect(find.text('12 поездок'), findsNothing);
-      expect(find.text('Статус привидения'), findsNothing);
-      expect(find.text('базовый лихач'), findsNothing);
-      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('Модель сравнения'), findsOneWidget);
+      expect(find.text('базовый лихач'), findsOneWidget);
+      expect(find.text('Банк автономности'), findsNothing);
+      expect(find.textContaining('Пробег'), findsNothing);
     });
 
-    testWidgets('shows «нет данных» for missing metrics, not zeros', (
+    testWidgets('a zero-trip driver sees the honest empty states', (
       tester,
     ) async {
-      final sparse = DashboardSnapshot.fromJson({
+      final empty = DashboardSnapshot.fromJson({
         'user_id': 'test_user',
         'car_id': 'haval_jolion_15t_4wd',
+        'total_trips': 0,
+        'total_savings_rub': 0.0,
       });
-      final sparseProgress = ProgressSnapshot.fromJson({
+      final emptyProgress = ProgressSnapshot.fromJson({
         'days': 7,
         'policy': 'smooth-sample-fraction-1',
+        'trip_count': 0,
         'points': [],
       });
 
       await tester.pumpWidget(
-        _build(
-          dashboard: sparse,
-          progress: sparseProgress,
-          profile: _profile(carName: 'Мой автомобиль', fuel: null),
+        _build(dashboard: empty, progress: emptyProgress),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Расчётная экономия появится после поездки'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Недостаточно данных. Совершите поездку, чтобы увидеть прогресс.',
         ),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
-
-      // Savings amount, range bank and trip count each degrade independently.
-      expect(find.text('нет данных'), findsNWidgets(3));
-      expect(find.text('Топливо: нет данных'), findsOneWidget);
-      expect(find.text('Пробег: нет данных'), findsOneWidget);
-      expect(find.text('расход: нет данных'), findsOneWidget);
-      expect(find.text('0 ₽'), findsNothing);
-      expect(find.text('0'), findsNothing);
+      // The lifetime count is a real zero here, not «нет данных».
+      expect(find.text('0'), findsOneWidget);
     });
 
-    testWidgets('shows «нет данных» when the endpoints fail', (tester) async {
-      await tester.pumpWidget(
-        _build(dashboardFails: true, progressFails: true),
-      );
+    testWidgets('a missing prior-week baseline says so instead of lying', (
+      tester,
+    ) async {
+      // Trips exist in the current window but the server sent no delta yet.
+      final progress = ProgressSnapshot.fromJson({
+        'days': 7,
+        'policy': 'smooth-sample-fraction-1',
+        'trip_count': 2,
+        'average': 74.0,
+        'points': [
+          {'date': '2026-12-14', 'score': 74.0},
+        ],
+      });
+
+      await tester.pumpWidget(_build(progress: progress));
       await tester.pumpAndSettle();
 
-      expect(find.text('нет данных'), findsNWidgets(3));
-      expect(find.text('Не удалось загрузить прогресс'), findsOneWidget);
+      expect(find.text('74'), findsOneWidget);
+      expect(
+        find.text(
+          'Среднее за последние 7 дней; сравнение появится на следующей неделе',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Совершите поездку'), findsNothing);
     });
 
-    testWidgets('vehicle banner shows the human-readable name', (tester) async {
+    testWidgets('the vehicle pill shows the name and a lime «Изменить»', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         _build(profile: _profile(carName: 'Haval Jolion 1.5T 4WD', fuel: 7.5)),
       );
       await tester.pumpAndSettle();
 
       expect(find.text('Haval Jolion 1.5T 4WD'), findsOneWidget);
-      expect(find.text('7,5 л/100 км'), findsOneWidget);
+      expect(find.text('Изменить'), findsOneWidget);
+      // No consumption text and no car icon in the slim pill.
+      expect(find.textContaining('л/100 км'), findsNothing);
+      expect(find.byIcon(Icons.directions_car), findsNothing);
       // The raw registry id must never leak into the UI.
       expect(find.text('haval_jolion_15t_4wd'), findsNothing);
-      expect(find.text('Автомобиль'), findsOneWidget);
     });
 
-    testWidgets('start trip CTA and top bar actions are present', (
-      tester,
-    ) async {
+    testWidgets('the Figma header replaces the old AppBar', (tester) async {
       await tester.pumpWidget(_build());
       await tester.pumpAndSettle();
 
-      expect(find.text('autoXAK'), findsWidgets);
-      expect(find.text('Начать поездку'), findsOneWidget);
-      expect(find.byIcon(Icons.history), findsOneWidget);
-      expect(find.byIcon(Icons.logout), findsOneWidget);
+      expect(find.text('autoXAK'), findsOneWidget);
+      expect(find.text('Выйти'), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      // The «Готов» badge and the header history icon are gone; history now
+      // lives in the tab bar and the savings-card link.
+      expect(find.text('Готов'), findsNothing);
+      expect(find.byIcon(Icons.history), findsNothing);
     });
 
-    // The driver must see the primary CTA the instant the hub opens, on a
-    // compact phone and on the physical device, with no scroll at all. These
-    // sizes are the two the user named; 360x640 is the tightest real screen.
+    testWidgets('shows the bottom tab bar', (tester) async {
+      await tester.pumpWidget(_build());
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AppBottomNavBar), findsOneWidget);
+    });
+
+    // The driver must see the primary CTA and the tab bar the instant the hub
+    // opens, on a compact phone and on the physical device, with no scroll.
     for (final size in const [Size(360, 640), Size(390, 844)]) {
       testWidgets(
-        '«Начать поездку» is fully on screen without scrolling at '
+        '«Начать поездку» and the tab bar are on screen without scrolling at '
         '${size.width.toInt()}x${size.height.toInt()}',
         (tester) async {
           tester.view.physicalSize = size;
@@ -250,6 +314,19 @@ void main() {
             reason:
                 'CTA bottom ${rect.bottom} is below the ${size.height}px '
                 'viewport — the button needs scrolling to reach',
+          );
+
+          // The tab bar must also be fully visible below the CTA.
+          final navRect = tester.getRect(find.byType(AppBottomNavBar));
+          expect(
+            navRect.bottom,
+            lessThanOrEqualTo(size.height),
+            reason: 'the tab bar is clipped by the ${size.height}px viewport',
+          );
+          expect(
+            navRect.top,
+            greaterThanOrEqualTo(rect.bottom),
+            reason: 'the CTA overlaps the tab bar',
           );
 
           // It must also be hit-testable, not merely painted.

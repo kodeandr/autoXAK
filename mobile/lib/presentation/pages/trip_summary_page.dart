@@ -11,6 +11,7 @@ import '../../providers/analytics_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/recovery_provider.dart';
 import '../../providers/sync_provider.dart';
+import '../widgets/figma_kit.dart';
 import '../widgets/theme.dart';
 import 'dashboard_page.dart' show kNoData;
 
@@ -79,61 +80,74 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
       }
     }
 
+    // A centered dark modal card over the dimmed cockpit, as the Figma summary
+    // overlay is. The card owns the whole result; the only exit is the CTA.
     return Scaffold(
-      backgroundColor: AppTheme.colorBgRoot,
-      appBar: AppBar(
-        title: const Text('Поездка завершена'),
-        automaticallyImplyLeading: false,
-      ),
-      body: _buildBody(id, trip),
-    );
-  }
-
-  Widget _buildBody(String? id, AsyncValue<PendingTripRow?>? trip) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const SizedBox(height: 16),
-        if (id == null || trip == null)
-          const _CenteredMessage('Поездка не найдена')
-        else
-          trip.when(
-            loading: () => const Padding(
-              padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(child: CircularProgressIndicator()),
+      backgroundColor: const Color(0xFF08090B),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: _SummaryCard(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Итог поездки',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.colorTextPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (id == null || trip == null)
+                    const _CenteredMessage('Поездка не найдена')
+                  else
+                    trip.when(
+                      loading: () => const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 40),
+                        child: Center(child: CircularProgressIndicator()),
+                      ),
+                      error: (error, stack) => const _CenteredMessage(
+                        'Не удалось прочитать сохранённую поездку',
+                      ),
+                      data: (row) {
+                        if (row == null) {
+                          return const _CenteredMessage('Поездка не найдена');
+                        }
+                        final result = decodeServerResult(row.serverResult);
+                        if (row.status == 'SYNCED' && result != null) {
+                          return _SyncedResult(
+                            result: result,
+                            fallback: row,
+                            onHome: _goHome,
+                          );
+                        }
+                        if (row.status == 'FAILED_PERMANENT') {
+                          return _FailedResult(
+                            row: row,
+                            syncing: _syncing,
+                            onRetry: () => _manualRetry(id),
+                            onHome: _goHome,
+                          );
+                        }
+                        return _PendingResult(
+                          row: row,
+                          syncing: _syncing,
+                          onRetry: () => _manualRetry(id),
+                          onHome: _goHome,
+                        );
+                      },
+                    ),
+                ],
+              ),
             ),
-            error: (error, stack) => const _CenteredMessage(
-              'Не удалось прочитать сохранённую поездку',
-            ),
-            data: (row) {
-              if (row == null) {
-                return const _CenteredMessage('Поездка не найдена');
-              }
-              final result = decodeServerResult(row.serverResult);
-              if (row.status == 'SYNCED' && result != null) {
-                return _SyncedResult(result: result, fallback: row);
-              }
-              if (row.status == 'FAILED_PERMANENT') {
-                return _FailedResult(
-                  row: row,
-                  syncing: _syncing,
-                  onRetry: () => _manualRetry(id),
-                );
-              }
-              return _PendingResult(
-                row: row,
-                syncing: _syncing,
-                onRetry: () => _manualRetry(id),
-              );
-            },
           ),
-        const SizedBox(height: 28),
-        ElevatedButton(
-          key: const Key('trip-summary-home'),
-          onPressed: () => _goHome(),
-          child: const Text('На главный экран'),
         ),
-      ],
+      ),
     );
   }
 
@@ -174,8 +188,13 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
 class _SyncedResult extends StatelessWidget {
   final Map<String, dynamic> result;
   final PendingTripRow fallback;
+  final VoidCallback onHome;
 
-  const _SyncedResult({required this.result, required this.fallback});
+  const _SyncedResult({
+    required this.result,
+    required this.fallback,
+    required this.onHome,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -187,74 +206,52 @@ class _SyncedResult extends StatelessWidget {
     // Two different promises live on this screen: the trip reaching the
     // server, and money actually being credited for it. `RECORDED` — and any
     // payload without a calculated saving (`insufficient_observations`) —
-    // is the first without the second, and must never say «Выгода сохранена».
+    // is the first without the second, and must never say «Оценка сохранена».
     final savings = data.costSavingsRub;
     final credited = data.status != 'RECORDED' && savings != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Icon(
-          credited ? Icons.check_circle_outline : Icons.cloud_done_outlined,
-          size: 44,
-          color: credited
-              ? AppTheme.colorAccentGreen
-              : AppTheme.colorAccentYellow,
+        _TrophyBadge(
+          label: credited ? 'Оценка сохранена' : 'Поездка сохранена',
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 14),
         Text(
-          credited ? 'Выгода сохранена' : 'Поездка сохранена',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          credited
-              ? 'Сэкономлено на топливе относительно лихача'
-              : 'Недостаточно данных для расчёта',
+          credited ? formatSavingsTwoDecimals(savings) : '—',
           textAlign: TextAlign.center,
           style: const TextStyle(
-            fontSize: 12.5,
-            color: AppTheme.colorTextSecondary,
-          ),
-        ),
-        const SizedBox(height: 20),
-        Text(
-          credited
-              ? '${savings >= 0 ? '+' : ''}'
-                    '${savings.toStringAsFixed(2)} ₽'
-              : kNoData,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 44,
+            fontSize: 46,
+            height: 1.1,
             fontWeight: FontWeight.w700,
             letterSpacing: -1,
             fontFeatures: [FontFeature.tabularFigures()],
+            color: AppTheme.colorTextPrimary,
           ),
         ),
-        const SizedBox(height: 24),
-        _MetricGrid(
-          cells: [
-            (
-              'Плавность',
-              data.smoothScore == null ? kNoData : '${data.smoothScore}/100',
-            ),
-            ('Резкие старты', data.harshAccelCount?.toString() ?? kNoData),
-            ('Резкие торможения', data.harshBrakeCount?.toString() ?? kNoData),
-            ('Простой', _idleLabel(data)),
-            (
-              'Расстояние',
-              data.distanceKm == null ? kNoData : data.formattedDistance,
-            ),
-            (
-              'Длительность',
-              duration.toDouble() <= 0
-                  ? kNoData
-                  : _durationLabel(duration.toDouble()),
-            ),
-          ],
+        const SizedBox(height: 8),
+        Text(
+          credited
+              ? 'Расчётная экономия на топливе\nотносительно базового лихача'
+              : 'Недостаточно данных для расчёта',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: AppTheme.colorTextSecondary,
+          ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
+        TripMetricGrid(cells: _cells(data, duration.toDouble())),
+        const SizedBox(height: 18),
+        _SmoothnessRow(score: data.smoothScore),
+        const SizedBox(height: 18),
+        LimeButton(
+          label: 'Зачислить в копилку',
+          onPressed: onHome,
+          buttonKey: const Key('trip-summary-home'),
+        ),
+        const SizedBox(height: 12),
         SelectableText(
           fallback.sessionId,
           textAlign: TextAlign.center,
@@ -267,9 +264,34 @@ class _SyncedResult extends StatelessWidget {
     );
   }
 
+  /// The six Figma tiles. A metric the payload did not carry is `—`.
+  List<(String, String)> _cells(TripResult data, double durationSeconds) => [
+    (
+      'Резкие старты',
+      data.harshAccelCount?.toString() ?? '—',
+    ),
+    (
+      'Резкие торможения',
+      data.harshBrakeCount?.toString() ?? '—',
+    ),
+    ('Время в пробках', _idleLabel(data)),
+    (
+      'Неровности',
+      data.roadAnomaliesCount?.toString() ?? '—',
+    ),
+    (
+      'Дистанция',
+      data.distanceKm == null ? '—' : data.formattedDistance,
+    ),
+    (
+      'Время поездки',
+      durationSeconds <= 0 ? '—' : formatTripDuration(durationSeconds),
+    ),
+  ];
+
   String _idleLabel(TripResult data) {
     final minutes = data.idleMinutes;
-    return minutes == null ? kNoData : '$minutes мин';
+    return minutes == null ? '—' : '$minutes мин';
   }
 }
 
@@ -279,10 +301,12 @@ class _PendingResult extends StatelessWidget {
   final PendingTripRow row;
   final bool syncing;
   final VoidCallback? onRetry;
+  final VoidCallback onHome;
 
   const _PendingResult({
     required this.row,
     required this.syncing,
+    required this.onHome,
     this.onRetry,
   });
 
@@ -292,18 +316,42 @@ class _PendingResult extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(
-          Icons.save_outlined,
-          size: 48,
-          color: AppTheme.colorAccentYellow,
+        _TrophyBadge(
+          label: row.lastError == null
+              ? 'Ожидает синхронизации'
+              : 'Ошибка отправки',
         ),
-        const SizedBox(height: 16),
-        Text(
-          row.lastError == null
-              ? 'Поездка сохранена на устройстве — ожидает отправки'
-              : 'Поездка сохранена на устройстве — ошибка отправки',
+        const SizedBox(height: 14),
+        const Text(
+          '—',
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          style: TextStyle(
+            fontSize: 46,
+            height: 1.1,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -1,
+            color: AppTheme.colorTextPrimary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Расчётная экономия на топливе\nотносительно базового лихача',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: AppTheme.colorTextSecondary,
+          ),
+        ),
+        const SizedBox(height: 18),
+        // The honest banner: the trip is safe on the device, and the result
+        // is genuinely not computed yet — not a network claim about a server
+        // answer.
+        const _OfflineBanner(
+          title: 'Поездка сохранена на устройстве',
+          subtitle:
+              'Экономия ещё не рассчитана и не зачислена. Результат появится '
+              'автоматически после отправки на сервер.',
         ),
         if (row.lastError != null) ...[
           const SizedBox(height: 12),
@@ -316,45 +364,46 @@ class _PendingResult extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 12),
-        const Text(
-          'Экономия ещё не рассчитана и не зачислена. Результат появится '
-          'автоматически после отправки на сервер.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: AppTheme.colorTextSecondary),
+        const SizedBox(height: 14),
+        _SmoothnessRow(
+          score: null,
+          leadingLabel: 'Время поездки',
+          valueOverride: _durationClock(seconds),
         ),
-        const SizedBox(height: 20),
-        Text(
-          'Время поездки: ${_durationClock(seconds)}',
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 18),
         if (syncing)
-          const Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              SizedBox(width: 10),
-              Text(
-                'Отправка на сервер…',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: AppTheme.colorTextSecondary,
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-              ),
-            ],
+                SizedBox(width: 10),
+                Text(
+                  'Отправка на сервер…',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppTheme.colorTextSecondary,
+                  ),
+                ),
+              ],
+            ),
           )
         else
-          Center(
-            child: TextButton(
-              onPressed: onRetry,
-              child: const Text('Отправить сейчас'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Center(
+              child: TextButton(
+                onPressed: onRetry,
+                child: const Text('Отправить сейчас'),
+              ),
             ),
           ),
+        LimeButton(label: 'Зачислить в копилку', onPressed: onHome),
         const SizedBox(height: 12),
         SelectableText(
           row.sessionId,
@@ -375,43 +424,58 @@ class _FailedResult extends StatelessWidget {
   final PendingTripRow row;
   final bool syncing;
   final VoidCallback? onRetry;
+  final VoidCallback onHome;
 
-  const _FailedResult({required this.row, required this.syncing, this.onRetry});
+  const _FailedResult({
+    required this.row,
+    required this.syncing,
+    required this.onHome,
+    this.onRetry,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Icon(
-          Icons.error_outline,
-          size: 48,
-          color: AppTheme.colorAccentRed,
+        const _TrophyBadge(label: 'Ошибка отправки'),
+        const SizedBox(height: 14),
+        const Text(
+          '—',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 46,
+            height: 1.1,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -1,
+            color: AppTheme.colorTextPrimary,
+          ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
         const Text(
           'Не удалось отправить поездку на сервер',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-        ),
-        if (row.lastError != null) ...[
-          const SizedBox(height: 12),
-          Text(
-            row.lastError!,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: AppTheme.colorAccentRed,
-              fontSize: 13,
-            ),
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: AppTheme.colorTextSecondary,
           ),
-        ],
-        const SizedBox(height: 20),
-        Text(
-          'Время поездки: '
-          '${_durationClock((row.endedAtMs - row.startedAtMs) / 1000)}',
-          textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 18),
+        // A server rejection is never dressed up as a missing network: the
+        // engine's own reason is what the driver sees.
+        if (row.lastError != null)
+          _OfflineBanner(
+            title: 'Сервер отклонил поездку',
+            subtitle: row.lastError!,
+          ),
+        const SizedBox(height: 14),
+        _SmoothnessRow(
+          score: null,
+          leadingLabel: 'Время поездки',
+          valueOverride: _durationClock((row.endedAtMs - row.startedAtMs) / 1000),
+        ),
+        const SizedBox(height: 18),
         OutlinedButton(
           key: const Key('trip-summary-retry'),
           // `null` while a send is in flight: the guard the page state holds
@@ -426,6 +490,12 @@ class _FailedResult extends StatelessWidget {
               : const Text('Повторить отправку'),
         ),
         const SizedBox(height: 10),
+        LimeButton(
+          label: 'Зачислить в копилку',
+          onPressed: onHome,
+          buttonKey: const Key('trip-summary-home'),
+        ),
+        const SizedBox(height: 12),
         SelectableText(
           row.sessionId,
           textAlign: TextAlign.center,
@@ -441,57 +511,165 @@ class _FailedResult extends StatelessWidget {
 
 // ── shared bits ───────────────────────────────────────────────────
 
-class _MetricGrid extends StatelessWidget {
-  final List<(String, String)> cells;
-  const _MetricGrid({required this.cells});
+/// `summary-card`: the `#22252A` modal panel, radius 26, 22/18/20 padding.
+class _SummaryCard extends StatelessWidget {
+  final Widget child;
+  const _SummaryCard({required this.child});
 
   @override
-  Widget build(BuildContext context) {
-    return GridView.count(
-      crossAxisCount: 3,
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 10,
-      crossAxisSpacing: 10,
-      childAspectRatio: 1.15,
-      children: cells
-          .map(
-            (cell) => Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: AppTheme.colorBgCard,
-                borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-                border: Border.all(color: AppTheme.colorBorderCard),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  FittedBox(
-                    child: Text(
-                      cell.$2,
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    cell.$1,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 9.5,
-                      color: AppTheme.colorTextSecondary,
-                    ),
-                  ),
-                ],
-              ),
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.fromLTRB(18, 22, 18, 20),
+    decoration: BoxDecoration(
+      color: AppTheme.colorBgModal,
+      borderRadius: BorderRadius.circular(AppTheme.radiusXL),
+      border: Border.all(color: const Color.fromRGBO(255, 255, 255, 0.09)),
+    ),
+    child: child,
+  );
+}
+
+/// The lime trophy chip above the amount (`trophy-badge`).
+class _TrophyBadge extends StatelessWidget {
+  final String label;
+  const _TrophyBadge({required this.label});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: AppTheme.colorLimeDimBg,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: const Icon(
+          Icons.emoji_events_outlined,
+          size: 18,
+          color: AppTheme.colorAccentLime,
+        ),
+      ),
+      const SizedBox(width: 8),
+      Text(
+        label,
+        style: const TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          color: AppTheme.colorAccentLime,
+        ),
+      ),
+    ],
+  );
+}
+
+/// `smoothness-bar`: a `#2A2D34` row with a label and a value.
+class _SmoothnessRow extends StatelessWidget {
+  final int? score;
+  final String leadingLabel;
+  final String? valueOverride;
+
+  const _SmoothnessRow({
+    required this.score,
+    this.leadingLabel = 'Индекс плавности',
+    this.valueOverride,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    decoration: BoxDecoration(
+      color: AppTheme.colorBgCell,
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Row(
+      children: [
+        Flexible(
+          child: Text(
+            leadingLabel,
+            style: const TextStyle(
+              fontSize: 13.5,
+              color: AppTheme.colorTextSecondary,
             ),
-          )
-          .toList(),
-    );
-  }
+          ),
+        ),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            valueOverride ?? (score == null ? '— / 100' : '$score / 100'),
+            textAlign: TextAlign.right,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The inline static banner (`offline-banner`) used for the on-device and
+/// server-error states. It states the fact in hand, never a fake network
+/// outage on a 4xx/5xx answer.
+class _OfflineBanner extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  const _OfflineBanner({required this.title, required this.subtitle});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    decoration: BoxDecoration(
+      color: AppTheme.colorBgCell,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: AppTheme.colorBorderCard),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 2),
+          child: Icon(
+            Icons.cloud_off,
+            size: 20,
+            color: AppTheme.colorTextSecondary,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.colorTextPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: AppTheme.colorTextSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _CenteredMessage extends StatelessWidget {
@@ -517,16 +695,4 @@ String _durationClock(double seconds) {
   final mm = minutes.toString().padLeft(2, '0');
   final ss = secs.toString().padLeft(2, '0');
   return hours > 0 ? '${hours.toString().padLeft(2, '0')}:$mm:$ss' : '$mm:$ss';
-}
-
-/// `780` sec → `13 мин`; `3900` → `1 ч 05 мин`.
-String _durationLabel(double seconds) {
-  final total = seconds.round();
-  final hours = total ~/ 3600;
-  final minutes = (total % 3600) ~/ 60;
-  // A sub-minute trip used to round to «0 мин», which reads as "no trip was
-  // recorded" while «Простой» beside it showed 1 мин. Show seconds instead.
-  if (hours == 0 && minutes == 0) return '$total с';
-  if (hours == 0) return '$minutes мин';
-  return '$hours ч ${minutes.toString().padLeft(2, '0')} мин';
 }

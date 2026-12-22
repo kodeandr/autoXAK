@@ -1,13 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../domain/models/vehicle_catalog.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/vehicle_provider.dart';
+import '../widgets/app_bottom_nav_bar.dart';
+import '../widgets/car_illustration.dart';
+import '../widgets/figma_kit.dart';
 import '../widgets/privacy_policy_link.dart';
 import '../widgets/theme.dart';
-import 'dashboard_page.dart' show formatDecimal, kNoData;
+import 'dashboard_page.dart' show formatDecimal;
 
 /// Body/chassis options, exactly the values `static/setup.html` submits.
 const List<({String value, String label})> kBodyTypes = [
@@ -80,6 +82,10 @@ class _GaragePageState extends ConsumerState<GaragePage> {
   int _currentTab = 0; // 0 = registry, 1 = manual
   bool _saving = false;
 
+  /// The Figma garage is two screens: an overview (the current car, with the
+  /// tab bar) and the edit form (no tab bar). `false` is the overview.
+  bool _editing = false;
+
   // Registry cascade.
   String? _makeId;
   String? _modelId;
@@ -109,111 +115,111 @@ class _GaragePageState extends ConsumerState<GaragePage> {
   Widget build(BuildContext context) {
     final session = ref.watch(authProvider).asData?.value;
 
+    if (session == null) {
+      return const Scaffold(body: Center(child: Text('Требуется вход')));
+    }
+
     return Scaffold(
       backgroundColor: AppTheme.colorBgRoot,
-      appBar: AppBar(
-        title: const Text('Гараж'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: _saving ? null : () => context.pop(),
-        ),
-      ),
-      body: session == null
-          ? const Center(child: Text('Требуется вход'))
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(AppTheme.pageMargin),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildCurrentVehicle(session.userId),
-                  const SizedBox(height: 24),
-                  _buildTabSwitcher(),
-                  const SizedBox(height: 20),
-                  if (_currentTab == 0)
-                    _buildRegistryTab()
-                  else
-                    _buildManualTab(),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: _saving ? null : () => _save(session.userId),
-                      child: _saving
-                          ? const SizedBox(
-                              height: 18,
-                              width: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Text('Сохранить автомобиль'),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: _saving ? null : () => context.pop(),
-                      child: const Text('Отмена'),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  const Center(child: PrivacyPolicyLink()),
-                ],
-              ),
-            ),
+      // The edit screen keeps its save CTA pinned above the system bar; the
+      // overview leaves its own button in the scroll body, as in the Figma.
+      body: _editing
+          ? _buildEditScreen(session.userId)
+          : _buildOverviewScreen(session.userId),
     );
   }
 
-  Widget _buildCurrentVehicle(String userId) {
+  // ── Step 1: garage overview ───────────────────────────────────
+
+  Widget _buildOverviewScreen(String userId) {
+    return Column(
+      children: [
+        Expanded(
+          child: SafeArea(
+            bottom: false,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 22, 16, 20),
+              children: [
+                const Text(
+                  'Гараж',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4,
+                    color: AppTheme.colorTextPrimary,
+                  ),
+                ),
+                const SizedBox(height: 36),
+                _buildCurrentCarCard(userId),
+                const SizedBox(height: 20),
+                LimeButton(
+                  label: 'Изменить автомобиль',
+                  height: 54,
+                  onPressed: () => setState(() => _editing = true),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const AppBottomNavBar(active: AppTab.garage),
+      ],
+    );
+  }
+
+  Widget _buildCurrentCarCard(String userId) {
     final vehicle = ref.watch(vehicleDisplayProvider(userId));
     final name = vehicle.asData?.value?.carName ?? 'Мой автомобиль';
-    final consumption = vehicle.asData?.value?.fuelConsumptionL100Km;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(minHeight: 350),
+      padding: const EdgeInsets.fromLTRB(20, 22, 20, 26),
       decoration: BoxDecoration(
         color: AppTheme.colorBgCard,
-        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        borderRadius: BorderRadius.circular(AppTheme.radiusLG),
         border: Border.all(color: AppTheme.colorBorderCard),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.directions_car,
-            size: 40,
-            color: AppTheme.colorAccentGreen,
+          const Text(
+            'Текущий автомобиль',
+            style: TextStyle(fontSize: 14, color: AppTheme.colorTextSecondary),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Мой автомобиль',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.colorTextSecondary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  name,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  consumption == null
-                      ? 'расход: $kNoData'
-                      : '${formatDecimal(consumption)} л/100 км',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppTheme.colorTextSecondary,
-                  ),
-                ),
-              ],
+          SizedBox(
+            height: 210,
+            child: Center(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // The disc is the Figma's 176px; shrink it only when the
+                  // card is genuinely narrower than that.
+                  final disc = constraints.maxWidth < 196
+                      ? constraints.maxWidth
+                      : 176.0;
+                  final carWidth = constraints.maxWidth < 276
+                      ? constraints.maxWidth
+                      : 276.0;
+                  return Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CarIllustrationDisc(diameter: disc),
+                      CarIllustration(width: carWidth),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+          Text(
+            name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 28,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.4,
+              color: AppTheme.colorTextPrimary,
             ),
           ),
         ],
@@ -221,30 +227,107 @@ class _GaragePageState extends ConsumerState<GaragePage> {
     );
   }
 
+  // ── Step 2: edit vehicle ──────────────────────────────────────
+
+  Widget _buildEditScreen(String userId) {
+    return Column(
+      children: [
+        Expanded(
+          child: SafeArea(
+            bottom: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _saving
+                          ? null
+                          : () => setState(() => _editing = false),
+                      icon: const Icon(Icons.arrow_back, size: 18),
+                      label: const Text('Назад'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.colorTextPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: 6,
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Изменить автомобиль',
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      color: AppTheme.colorTextPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  _buildTabSwitcher(),
+                  const SizedBox(height: 22),
+                  if (_currentTab == 0) _buildRegistryTab() else _buildManualTab(),
+                  const SizedBox(height: 24),
+                  const Center(child: PrivacyPolicyLink()),
+                ],
+              ),
+            ),
+          ),
+        ),
+        // Fixed save CTA, above the Android system bar.
+        Container(
+          decoration: const BoxDecoration(
+            color: AppTheme.colorBgRoot,
+            border: Border(top: BorderSide(color: AppTheme.colorBorderCard)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: LimeButton(
+                label: 'Сохранить',
+                height: 54,
+                onPressed: _saving ? null : () => _save(userId),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// `segmented-control`: a `#1C1E22` track, the selected half a `#2A2D34`
+  /// pill with lime text.
   Widget _buildTabSwitcher() {
     Widget tab(int index, String label) => Expanded(
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: _saving ? null : () => setState(() => _currentTab = index),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          height: 36,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: _currentTab == index
-                    ? AppTheme.colorAccentLime
-                    : Colors.transparent,
-                width: 2,
-              ),
-            ),
+            color: _currentTab == index
+                ? AppTheme.colorSegmentActive
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Text(
             label,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
               color: _currentTab == index
-                  ? AppTheme.colorTextPrimary
+                  ? AppTheme.colorAccentLime
                   : AppTheme.colorTextSecondary,
             ),
           ),
@@ -252,7 +335,15 @@ class _GaragePageState extends ConsumerState<GaragePage> {
       ),
     );
 
-    return Row(children: [tab(0, 'Из реестра'), tab(1, 'Вручную')]);
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppTheme.colorSegmentTrack,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        border: Border.all(color: const Color.fromRGBO(255, 255, 255, 0.05)),
+      ),
+      child: Row(children: [tab(0, 'Из реестра'), tab(1, 'Вручную')]),
+    );
   }
 
   // ── Registry tab ──────────────────────────────────────────────
@@ -536,7 +627,8 @@ class _GaragePageState extends ConsumerState<GaragePage> {
           .showSnackBar(SnackBar(content: Text(message)));
       return;
     }
-    context.pop();
+    // A successful save returns to the overview, where the new name shows.
+    setState(() => _editing = false);
   }
 
   /// Returns an error message, or `null` when everything persisted.
@@ -651,14 +743,20 @@ class _FieldLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 6),
+    padding: const EdgeInsets.only(bottom: 8),
     child: Text(
       text,
-      style: const TextStyle(fontSize: 13, color: AppTheme.colorTextSecondary),
+      style: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+        color: AppTheme.colorTextPrimary,
+      ),
     ),
   );
 }
 
+/// The `split-select` field: a 54px `#1C1E22` box with the subtle hairline,
+/// the value on the left and a chevron box on the right.
 class _DropdownField<T> extends StatelessWidget {
   final String label;
   final T value;
@@ -682,16 +780,29 @@ class _DropdownField<T> extends StatelessWidget {
       children: [
         _FieldLabel(label),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          height: 54,
+          padding: const EdgeInsets.only(left: 16, right: 4),
           decoration: BoxDecoration(
-            color: AppTheme.colorBgModal,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppTheme.colorBorderInput),
+            color: AppTheme.colorBgCard,
+            borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+            border: Border.all(color: AppTheme.colorBorderSubtle),
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<T>(
               value: safeValue,
               isExpanded: true,
+              isDense: true,
+              borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+              dropdownColor: AppTheme.colorDropdownBg,
+              icon: const Icon(
+                Icons.keyboard_arrow_down,
+                color: AppTheme.colorTextPrimary,
+              ),
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w400,
+                color: AppTheme.colorTextPrimary,
+              ),
               onChanged: (selected) {
                 if (selected != null) onChanged(selected);
               },
@@ -699,7 +810,11 @@ class _DropdownField<T> extends StatelessWidget {
                 for (final option in options)
                   DropdownMenuItem(
                     value: option,
-                    child: Text(optionLabel(option)),
+                    child: Text(
+                      optionLabel(option),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
               ],
             ),
@@ -735,6 +850,7 @@ class _TextField extends StatelessWidget {
           controller: controller,
           maxLength: maxLength,
           onChanged: onChanged,
+          style: const TextStyle(fontSize: 16),
           decoration: InputDecoration(hintText: hint, counterText: ''),
         ),
       ],
@@ -763,6 +879,7 @@ class _FuelField extends StatelessWidget {
           controller: controller,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           onChanged: onChanged,
+          style: const TextStyle(fontSize: 16),
           decoration: InputDecoration(hintText: hint),
         ),
         const SizedBox(height: 6),

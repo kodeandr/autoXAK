@@ -160,11 +160,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('Оценка сохранена'), findsOneWidget);
       // cost_savings_rub
       expect(find.text('+87.35 ₽'), findsOneWidget);
-      // smooth_score / 100
-      expect(find.text('82/100'), findsOneWidget);
+      // smooth_score / 100, in the web's spaced form.
+      expect(find.text('82 / 100'), findsOneWidget);
       // harsh_accel_count / harsh_brake_count
       expect(find.text('2'), findsOneWidget);
       expect(find.text('4'), findsOneWidget);
@@ -180,6 +180,46 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.byKey(const Key('trip-summary-home')), findsOneWidget);
+    });
+
+    testWidgets('the summary shows the Figma 2x3 grid of six tiles', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        _build(_row(status: 'SYNCED', serverResult: _encode())),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in const [
+        'Резкие старты',
+        'Резкие торможения',
+        'Время в пробках',
+        'Неровности',
+        'Дистанция',
+        'Время поездки',
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: 'missing tile «$label»');
+      }
+      // Two columns: the first two tiles share a row, the third starts the next.
+      final first = tester.getRect(find.text('Резкие старты'));
+      final second = tester.getRect(find.text('Резкие торможения'));
+      final third = tester.getRect(find.text('Время в пробках'));
+      expect(first.top, second.top, reason: 'tiles 1 and 2 must share a row');
+      expect(third.top, greaterThan(first.top), reason: 'tile 3 wraps');
+      // And the inline caption, exactly as the Figma states it.
+      expect(
+        find.text(
+          'Расчётная экономия на топливе\nотносительно базового лихача',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Индекс плавности'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('a sub-minute trip shows seconds, never «0 мин»', (
@@ -203,7 +243,7 @@ void main() {
       // separate cell and legitimately reads «0 мин» here, so assert on the
       // duration value itself rather than on the string globally.
       expect(find.text('38 с'), findsOneWidget);
-      expect(find.text('Длительность'), findsOneWidget);
+      expect(find.text('Время поездки'), findsOneWidget);
       final durationCells = find.ancestor(
         of: find.text('38 с'),
         matching: find.byType(Column),
@@ -227,12 +267,14 @@ void main() {
 
       // No `cost_savings_rub` means no credited benefit: the trip is saved,
       // but the page must not claim a saving the server never calculated.
-      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Оценка сохранена'), findsNothing);
       expect(find.text('Поездка сохранена'), findsOneWidget);
       expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
       expect(find.text('+0.00 ₽'), findsNothing);
       expect(find.text('0/100'), findsNothing);
-      expect(find.text('нет данных'), findsWidgets);
+      // The 2x3 grid renders a real «—» for each metric the server omitted.
+      expect(find.text('—'), findsWidgets);
+      expect(find.text('нет данных'), findsNothing);
     });
 
     testWidgets('RECORDED never shows «Выгода сохранена», even with a number', (
@@ -252,7 +294,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Оценка сохранена'), findsNothing);
       expect(find.text('Поездка сохранена'), findsOneWidget);
       expect(find.text('Недостаточно данных для расчёта'), findsOneWidget);
       expect(find.text('+12.50 ₽'), findsNothing);
@@ -275,7 +317,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('Оценка сохранена'), findsOneWidget);
       expect(find.text('+31.20 ₽'), findsOneWidget);
       expect(find.text('Недостаточно данных для расчёта'), findsNothing);
     });
@@ -286,18 +328,17 @@ void main() {
       await tester.pumpWidget(_build(_row(status: 'PENDING')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.text('Поездка сохранена на устройстве — ожидает отправки'),
-        findsOneWidget,
-      );
+      expect(find.text('Ожидает синхронизации'), findsOneWidget);
+      expect(find.text('Поездка сохранена на устройстве'), findsOneWidget);
       expect(
         find.textContaining('Экономия ещё не рассчитана и не зачислена'),
         findsOneWidget,
       );
-      expect(find.text('Время поездки: 01:01'), findsOneWidget);
+      // The duration row uses the web's clock format.
+      expect(find.text('01:01'), findsOneWidget);
       expect(find.text('stored-session'), findsOneWidget);
-      expect(find.text('Выгода сохранена'), findsNothing);
-      expect(find.text('Забрать в копилку'), findsNothing);
+      expect(find.text('Оценка сохранена'), findsNothing);
+      expect(find.text('Зачислить в копилку'), findsOneWidget);
     });
 
     testWidgets('PENDING with an engine behind it transitions to the result', (
@@ -330,7 +371,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Оценка сохранена'), findsNothing);
 
       // Simulate the engine finishing, then the page's refresh.
       synced = true;
@@ -339,7 +380,7 @@ void main() {
           .invalidate(localTripProvider('stored-session'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('Оценка сохранена'), findsOneWidget);
       expect(find.text('+10.50 ₽'), findsOneWidget);
     });
 
@@ -353,10 +394,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text(diagnostic), findsOneWidget);
-        expect(
-          find.text('Поездка сохранена на устройстве — ожидает отправки'),
-          findsNothing,
-        );
+        expect(find.text('Ожидает синхронизации'), findsNothing);
         expect(
           find.textContaining('синхронизируется при появлении сети'),
           findsNothing,
@@ -382,8 +420,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Повторить отправку'), findsOneWidget);
-      expect(find.text('На главный экран'), findsOneWidget);
-      expect(find.text('Выгода сохранена'), findsNothing);
+      expect(find.text('Зачислить в копилку'), findsOneWidget);
+      expect(find.text('Оценка сохранена'), findsNothing);
     });
 
     testWidgets('a double-tap on «Повторить отправку» starts one retry only', (
@@ -470,10 +508,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.text('Поездка сохранена на устройстве — ожидает отправки'),
-        findsOneWidget,
-      );
+      expect(find.text('Поездка сохранена на устройстве'), findsOneWidget);
 
       // The background drain finishes on its own — nothing on this page
       // asked for it. Only the engine's `changes` event can refresh the view.
@@ -482,11 +517,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(
-        find.text('Поездка сохранена на устройстве — ожидает отправки'),
-        findsNothing,
-      );
-      expect(find.text('Выгода сохранена'), findsOneWidget);
+      expect(find.text('Поездка сохранена на устройстве'), findsNothing);
+      expect(find.text('Оценка сохранена'), findsOneWidget);
       expect(find.text('+7.00 ₽'), findsOneWidget);
     });
 
@@ -503,8 +535,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Поездка не найдена'), findsOneWidget);
-      expect(find.text('Выгода сохранена'), findsNothing);
-      expect(find.text('На главный экран'), findsOneWidget);
+      expect(find.text('Оценка сохранена'), findsNothing);
+      // No trip, no result: there is nothing to credit, so no CTA is shown.
+      expect(find.text('Зачислить в копилку'), findsNothing);
     });
 
     testWidgets('another owner sees no summary for an inaccessible session', (

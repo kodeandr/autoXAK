@@ -201,31 +201,41 @@ function Find-LimeButton([string]$PngPath) {
 
 # Is the welcome screen still on top?
 #
-# A wide lime band alone no longer answers this: the dashboard now pins a
-# full-width lime «Начать поездку» CTA to the bottom, so both screens have one.
-# What separates them is *where* the band is. On the welcome screen the lime
-# buttons sit in the lower-middle of a screen whose top is empty (the hero);
-# on the dashboard the CTA is the last thing above the system bar, with the
-# lime logo nowhere near full width. So: a wide lime run in the bottom 15% of
-# the screen means we have left the welcome screen.
+# A wide lime band alone no longer answers this: the dashboard also pins a
+# full-width lime «Начать поездку» CTA above its bottom navigation. And *where*
+# the band sits is no longer a stable signal either — the tab bar underneath
+# the CTA pushes it to roughly 78-82% down, outside any fixed "bottom 15%" band.
+#
+# What is stable is the bottom navigation itself. It is the only place in the
+# app that paints the active-tab pill — a wide dark-olive band on #121417,
+# made by #24D2FA58 over the root colour, so it lands near (43,52,38). The
+# welcome screen has no such band anywhere. Detect that instead: a pill-shaped
+# olive run in the lower fifth of the screen means we are on an authenticated
+# root screen, i.e. the login succeeded.
 function Test-WelcomeScreen([string]$PngPath) {
     Add-Type -AssemblyName System.Drawing
     $bmp = [System.Drawing.Bitmap]::FromFile($PngPath)
     try {
         $w = $bmp.Width; $h = $bmp.Height
-        $bottomStart = [int]($h * 0.85)
-        $bottomEnd = [int]($h * 0.98)
-        for ($y = $bottomStart; $y -lt $bottomEnd; $y += 2) {
+        $navStart = [int]($h * 0.80)
+        $navEnd = [int]($h * 0.99)
+        for ($y = $navStart; $y -lt $navEnd; $y += 2) {
             $run = 0; $widest = 0
             for ($x = 0; $x -lt $w; $x += 2) {
                 $c = $bmp.GetPixel($x, $y)
-                if ($c.R -gt 190 -and $c.R -lt 230 -and $c.G -gt 230 -and $c.B -gt 60 -and $c.B -lt 120) {
+                # The active-tab pill: olive, slightly lighter and greener
+                # than the #121417 root it sits on.
+                if ($c.R -ge 32 -and $c.R -le 58 -and
+                    $c.G -ge 40 -and $c.G -le 70 -and
+                    $c.B -ge 26 -and $c.B -le 52 -and
+                    $c.G -gt $c.B + 6) {
                     $run++
                     if ($run -gt $widest) { $widest = $run }
                 } else { $run = 0 }
             }
-            # A full-width lime CTA pinned at the bottom = dashboard reached.
-            if ($widest -gt 120) { return $false }
+            # The pill is 48dp wide; at 2x density that is ~96px, ~48 samples.
+            # A run of 30+ samples cannot be antialiasing on a glyph.
+            if ($widest -gt 30) { return $false }
         }
         return $true
     } finally { $bmp.Dispose() }
@@ -267,11 +277,12 @@ if ($leftWelcome) {
 $dashboardShot = Join-Path $ArtifactDir 'android_dashboard.png'
 Save-Screenshot $dashboardShot
 
-# The primary CTA is a full-width lime button pinned to the bottom of the
-# dashboard. A release build exposes no text, so measure the pixels: a wide
-# lime run in the lower third means «Начать поездку» is visible WITHOUT
-# scrolling. That is the exact property the user asked for, and it is the one
-# a white system bar or a reflow would break.
+# The primary CTA is a full-width lime button pinned above the bottom tab bar.
+# A release build exposes no text, so measure the pixels: a wide lime run in
+# the lower third means «Начать поездку» is visible WITHOUT scrolling. That is
+# the exact property the user asked for, and it is the one a white system bar
+# or a reflow would break. The 0.60 floor stays below the CTA now that the tab
+# bar sits under it (the CTA lands near 78-82% on a tall phone).
 function Test-PinnedLimeCta([string]$PngPath) {
     Add-Type -AssemblyName System.Drawing
     $bmp = [System.Drawing.Bitmap]::FromFile($PngPath)

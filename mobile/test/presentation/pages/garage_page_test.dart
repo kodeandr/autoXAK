@@ -7,6 +7,7 @@ import 'package:mobile/domain/models/dashboard_snapshot.dart';
 import 'package:mobile/domain/models/vehicle_catalog.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/presentation/pages/garage_page.dart';
+import 'package:mobile/presentation/widgets/app_bottom_nav_bar.dart';
 import 'package:mobile/presentation/widgets/theme.dart';
 import 'package:mobile/providers/auth_provider.dart';
 import 'package:mobile/providers/vehicle_provider.dart';
@@ -224,8 +225,20 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// The garage now opens on the overview screen (Figma step 1). The form
+  /// lives behind «Изменить автомобиль» (step 2).
+  Future<void> openEdit(
+    WidgetTester tester, {
+    Object? catalogError,
+    VehicleRepository? repo,
+  }) async {
+    await openGarage(tester, catalogError: catalogError, repo: repo);
+    await tester.tap(find.text('Изменить автомобиль'));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> tapSave(WidgetTester tester) async {
-    final saveButton = find.text('Сохранить автомобиль');
+    final saveButton = find.text('Сохранить');
     await tester.ensureVisible(saveButton);
     await tester.pump();
     await tester.tap(saveButton);
@@ -235,8 +248,51 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('loads the live catalog from the API', (tester) async {
+  testWidgets('opens on the overview with the current car and no form', (
+    tester,
+  ) async {
     await openGarage(tester);
+
+    expect(find.text('Гараж'), findsOneWidget);
+    expect(find.text('Текущий автомобиль'), findsOneWidget);
+    expect(find.text('Haval Jolion 1.5T 4WD'), findsOneWidget);
+    expect(find.text('Изменить автомобиль'), findsOneWidget);
+    // The overview shows the tab bar; the form is not on screen yet.
+    expect(find.byType(AppBottomNavBar), findsOneWidget);
+    expect(find.text('Из реестра'), findsNothing);
+    expect(find.text('Сохранить'), findsNothing);
+  });
+
+  testWidgets('«Изменить автомобиль» switches to the edit screen', (
+    tester,
+  ) async {
+    await openGarage(tester);
+
+    await tester.tap(find.text('Изменить автомобиль'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Изменить автомобиль'), findsOneWidget);
+    expect(find.text('Назад'), findsOneWidget);
+    expect(find.text('Из реестра'), findsOneWidget);
+    expect(find.text('Вручную'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
+    // The tab bar is hidden while editing a vehicle.
+    expect(find.byType(AppBottomNavBar), findsNothing);
+  });
+
+  testWidgets('«Назад» returns to the overview', (tester) async {
+    await openEdit(tester);
+
+    await tester.tap(find.text('Назад'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Текущий автомобиль'), findsOneWidget);
+    expect(find.byType(AppBottomNavBar), findsOneWidget);
+    expect(find.text('Из реестра'), findsNothing);
+  });
+
+  testWidgets('loads the live catalog from the API', (tester) async {
+    await openEdit(tester);
 
     expect(find.text('Из реестра'), findsOneWidget);
     expect(find.text('Марка'), findsOneWidget);
@@ -251,7 +307,7 @@ void main() {
   testWidgets('changing make resets model and trim to new registry entries', (
     tester,
   ) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     await tester.tap(find.text('Haval'));
     await tester.pumpAndSettle();
@@ -265,7 +321,7 @@ void main() {
   });
 
   testWidgets('changing model resets the trim to that model', (tester) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     await tester.tap(find.text('1.5T 4WD'));
     await tester.pumpAndSettle();
@@ -279,7 +335,7 @@ void main() {
   testWidgets('shows an error and a retry when the catalog fails', (
     tester,
   ) async {
-    await openGarage(tester, catalogError: StateError('offline'));
+    await openEdit(tester, catalogError: StateError('offline'));
 
     expect(find.textContaining('Каталог сейчас недоступен'), findsOneWidget);
     expect(find.text('Повторить'), findsOneWidget);
@@ -288,7 +344,7 @@ void main() {
   testWidgets('manual tab submits the CustomVehicleInput payload', (
     tester,
   ) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     await tester.tap(find.text('Вручную'));
     await tester.pumpAndSettle();
@@ -325,7 +381,7 @@ void main() {
   });
 
   testWidgets('registry save posts the real catalog trim id', (tester) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     final fuelField = find.widgetWithText(TextField, 'Из паспорта: 8,5');
     await tester.ensureVisible(fuelField);
@@ -336,8 +392,9 @@ void main() {
 
     expect(repository.registrySaves, hasLength(1));
     final saved = repository.registrySaves.single;
-    // Navigation happens only after persistence finished.
-    expect(observer.pops, 1);
+    // The edit screen only leaves for the overview after persistence.
+    expect(find.text('Текущий автомобиль'), findsOneWidget);
+    expect(observer.pops, 0);
     expect(saved.trimId, 'trim_jolion_15t_4wd');
     expect(saved.fullName, 'Haval Jolion 1.5T 4WD');
     expect(saved.fuelConsumptionL100Km, 8.4);
@@ -348,7 +405,7 @@ void main() {
   testWidgets('diesel and an automatic box survive selection and the save', (
     tester,
   ) async {
-    await openGarage(tester);
+    await openEdit(tester);
     await tester.tap(find.text('Вручную'));
     await tester.pumpAndSettle();
 
@@ -403,7 +460,7 @@ void main() {
   });
 
   testWidgets('a decimal comma parses on the registry tab', (tester) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     // A Russian keyboard types «8,7», which `double.tryParse` rejects.
     final registryFuel = find.widgetWithText(TextField, 'Из паспорта: 8,5');
@@ -414,11 +471,11 @@ void main() {
 
     expect(repository.registrySaves, hasLength(1));
     expect(repository.registrySaves.single.fuelConsumptionL100Km, 8.7);
-    expect(observer.pops, 1);
+    expect(find.text('Текущий автомобиль'), findsOneWidget);
   });
 
   testWidgets('a decimal comma parses on the manual tab too', (tester) async {
-    await openGarage(tester);
+    await openEdit(tester);
     await tester.tap(find.text('Вручную'));
     await tester.pumpAndSettle();
 
@@ -439,7 +496,7 @@ void main() {
   testWidgets('invalid registry input is an error, not a passport fallback', (
     tester,
   ) async {
-    await openGarage(tester);
+    await openEdit(tester);
 
     final registryFuel = find.widgetWithText(TextField, 'Из паспорта: 8,5');
     await tester.ensureVisible(registryFuel);
@@ -459,7 +516,7 @@ void main() {
   testWidgets('an empty registry field still uses the passport rate', (
     tester,
   ) async {
-    await openGarage(tester);
+    await openEdit(tester);
     await tapSave(tester);
 
     expect(repository.registrySaves, hasLength(1));
@@ -469,7 +526,7 @@ void main() {
   testWidgets('partial failure keeps the page open with a Russian error', (
     tester,
   ) async {
-    await openGarage(tester, repo: _FakeVehicleRepository(failServer: true));
+    await openEdit(tester, repo: _FakeVehicleRepository(failServer: true));
 
     final fuelField = find.widgetWithText(TextField, 'Из паспорта: 8,5');
     await tester.ensureVisible(fuelField);
@@ -482,7 +539,7 @@ void main() {
       find.textContaining('Автомобиль сохранён на устройстве'),
       findsOneWidget,
     );
-    // Navigation happens only after persistence finishes — still on the page.
-    expect(find.text('Сохранить автомобиль'), findsOneWidget);
+    // A failed save keeps the edit screen open so the user can retry.
+    expect(find.text('Сохранить'), findsOneWidget);
   });
 }

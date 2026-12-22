@@ -17,11 +17,17 @@ class ProgressChartCard extends StatelessWidget {
   final ProgressSnapshot? snapshot;
   final bool failed;
 
+  /// When false the widget paints only the chart body — no card background,
+  /// no border, no title row — so it can sit inside the History page's
+  /// «Динамика прогресса» card, which owns that chrome and the period toggle.
+  final bool chrome;
+
   const ProgressChartCard({
     super.key,
     required this.days,
     this.snapshot,
     this.failed = false,
+    this.chrome = true,
   });
 
   /// A period needs at least two scored days before a trend is a trend
@@ -36,16 +42,10 @@ class ProgressChartCard extends StatelessWidget {
     final data = snapshot;
     final scored = hasPoints(data);
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
-      decoration: BoxDecoration(
-        color: AppTheme.colorBgCard,
-        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-        border: Border.all(color: AppTheme.colorBorderCard),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (chrome) ...[
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -63,6 +63,7 @@ class ProgressChartCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
+        ],
           if (data == null)
             const SizedBox(
               height: 150,
@@ -130,7 +131,17 @@ class ProgressChartCard extends StatelessWidget {
             ),
           ],
         ],
+      );
+
+    if (!chrome) return body;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+      decoration: BoxDecoration(
+        color: AppTheme.colorBgCard,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+        border: Border.all(color: AppTheme.colorBorderCard),
       ),
+      child: body,
     );
   }
 }

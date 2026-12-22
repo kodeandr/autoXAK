@@ -253,12 +253,15 @@ class _SwipeToStopRailState extends State<SwipeToStopRail>
                               child: DecoratedBox(
                                 key: const ValueKey('swipe-to-stop-thumb'),
                                 decoration: BoxDecoration(
-                                  color: AppTheme.colorAccentRed.withValues(
+                                  // Figma `.swipe-thumb`: the brand lime, not a
+                                  // red alarm colour. Red is reserved for the
+                                  // rough-trip perimeter.
+                                  color: AppTheme.colorAccentLime.withValues(
                                     alpha: widget.enabled || _stopping
                                         ? 1
                                         : 0.5,
                                   ),
-                                  borderRadius: BorderRadius.circular(28),
+                                  borderRadius: BorderRadius.circular(14),
                                 ),
                                 child: Center(
                                   child: _stopping

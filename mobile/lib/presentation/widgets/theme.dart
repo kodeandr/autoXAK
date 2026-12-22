@@ -24,10 +24,30 @@ class AppTheme {
   static const Color colorAccentBlue = Color(0xFF38BDF8);
   static const Color colorAccentRed = Color(0xFFF87171);
 
+  /// `--lime-dim-bg: #262C1A` — the tab pill and segmented-control fill.
+  /// Distinct from [colorAccentLimeDim], which is the 15%-alpha tint the web
+  /// uses for its `.tab-item.active` pill. The Figma renders show the solid
+  /// olive, so the tab bar uses this one.
+  static const Color colorLimeDimBg = Color(0xFF262C1A);
+
+  /// The 24%-alpha lime pill the Android bottom bar paints behind the active
+  /// tab (Figma `rgba(210,250,88,.145)` on `#121417`).
+  static const Color colorTabPillActive = Color(0x24D2FA58);
+
+  /// `--bg-segment-active: #2A2D34` — the selected half of a segmented switch.
+  static const Color colorSegmentTrack = Color(0xFF1C1E22);
+  static const Color colorSegmentActive = Color(0xFF2A2D34);
+  static const Color colorDropdownBg = Color(0xFF202329);
+  static const Color colorBorderFocus = Color.fromRGBO(210, 250, 88, 0.45);
+
   static const double radiusMD = 16;
   static const double radiusLG = 22;
   static const double radiusXL = 26;
   static const double pageMargin = 16;
+
+  /// Height of the tab strip above the system bar (`calc(64px + inset)` on
+  /// the web). Every screen that shows [AppBottomNavBar] reserves this.
+  static const double bottomNavHeight = 64;
 
   // Leave the primary family unset so ThemeData selects the native system face
   // (SF on Apple platforms, Roboto on Android). No unbundled font is required.
