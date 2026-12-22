@@ -302,6 +302,15 @@ void main() {
       }
       expect(find.text('5 мин'), findsOneWidget);
       expect(find.text('90 / 100'), findsOneWidget);
+      // The caption is the same one the summary uses, word for word — the
+      // modal and the summary must not describe the same number differently.
+      expect(
+        find.text(
+          'Расчётная экономия на топливе\nотносительно базового лихача',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Сэкономлено на топливе\nотносительно лихача'), findsNothing);
     });
 
     testWidgets('a missing metric in the modal is «—», not «0»', (

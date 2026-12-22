@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../env.dart';
+import '../../infrastructure/native/display_bridge.dart';
 import '../../providers/recording_provider.dart';
 import '../../providers/sync_provider.dart';
 import '../widgets/figma_kit.dart';
@@ -21,6 +22,23 @@ class ActiveTripHudPage extends ConsumerStatefulWidget {
 class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
   String? _localError;
   bool _simulating = false;
+
+  /// The hardware corner radii, once the platform has answered. `null` until
+  /// then, so the perimeter starts on the view-based fallback rather than
+  /// flashing a square border first.
+  ScreenCornerRadii? _hardwareRadii;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCornerRadii();
+  }
+
+  Future<void> _loadCornerRadii() async {
+    final radii = await DisplayBridge.getScreenCornerRadii();
+    if (!mounted) return;
+    setState(() => _hardwareRadii = radii);
+  }
 
   Future<void> _stopTrip() async {
     setState(() => _localError = null);
@@ -66,17 +84,13 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     }
   }
 
-  /// The perimeter colour mirrors driving smoothness: green while the trip is
-  /// calm, yellow once bumps accumulate, red when the ride is rough.
-  Color _glowColor(TripMetrics metrics) {
-    final elapsed = metrics.elapsedSeconds;
-    if (elapsed <= 0) return AppTheme.colorAccentGreen;
-    // Bumps per minute, the same shape the web HUD uses to pick its state.
-    final perMinute = metrics.bumpCount / (elapsed / 60.0);
-    if (perMinute >= 6) return AppTheme.colorAccentRed;
-    if (perMinute >= 2) return AppTheme.colorAccentYellow;
-    return AppTheme.colorAccentGreen;
-  }
+  /// The perimeter colour mirrors *driving* smoothness.
+  ///
+  /// Z-Veto: road bumps are the road's doing, never the driver's, so the live
+  /// bump counter must not turn the perimeter yellow or red. The HUD keeps the
+  /// calm green until the server's own harsh-manoeuvre verdict arrives on the
+  /// summary screen.
+  Color _glowColor(TripMetrics metrics) => AppTheme.colorAccentGreen;
 
   @override
   Widget build(BuildContext context) {
@@ -84,29 +98,28 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     final metrics = recording.metrics;
     final error = _localError ?? recording.error;
     final glow = _glowColor(metrics);
-    final online =
-        ref.watch(syncStatusLabelProvider).asData?.value != 'Офлайн: 0';
+    // «Офлайн: 0» is the *online* label; «Офлайн: 2» means two trips are still
+    // queued. Comparing against the exact zero string read a queued trip as a
+    // connection, so the pill claimed «Интернет подключен» while offline.
+    final syncLabel = ref.watch(syncStatusLabelProvider).asData?.value;
+    final online = syncLabel != null && !syncLabel.startsWith('Офлайн');
+    final radii = resolveScreenCornerRadii(
+      hardware: _hardwareRadii ?? ScreenCornerRadii.zero,
+      viewPadding: MediaQuery.viewPaddingOf(context),
+    );
 
     return Scaffold(
       backgroundColor: AppTheme.colorBgRoot,
       body: Stack(
         children: [
-          // The coloured perimeter: a 3.5px border plus an inset glow, exactly
-          // as `.active-trip-screen.glow-*` paints it.
+          // The coloured perimeter follows the physical glass: an RRect with
+          // the display's own per-corner radii, inset far enough that neither
+          // the stroke nor its glow can be clipped into triangles by the
+          // screen's rounded mask.
           Positioned.fill(
             child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: glow, width: 3.5),
-                  boxShadow: [
-                    BoxShadow(
-                      color: glow.withValues(alpha: 0.16),
-                      blurRadius: 24,
-                      spreadRadius: 0,
-                      blurStyle: BlurStyle.inner,
-                    ),
-                  ],
-                ),
+              child: CustomPaint(
+                painter: ScreenPerimeterPainter(color: glow, radii: radii),
               ),
             ),
           ),
@@ -386,14 +399,10 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
     );
   }
 
-  /// A live smoothness estimate from the bump rate: a calm trip stays at 100,
-  /// each bump per minute costs points, floored so the scale never inverts.
-  int _smoothnessScore(TripMetrics metrics) {
-    final elapsed = metrics.elapsedSeconds;
-    if (elapsed <= 0) return 100;
-    final perMinute = metrics.bumpCount / (elapsed / 60.0);
-    return (100 - perMinute * 8).round().clamp(0, 100);
-  }
+  /// The live index stays at a perfect 100: the only harsh-manoeuvre evidence
+  /// is the server's, and it does not exist until the trip is submitted.
+  /// Penalising road bumps here would blame the driver for the asphalt.
+  int _smoothnessScore(TripMetrics metrics) => 100;
 
   Widget _buildError(String message) {
     return Semantics(
@@ -425,6 +434,77 @@ class _ActiveTripHudPageState extends ConsumerState<ActiveTripHudPage> {
       ),
     );
   }
+}
+
+/// The active-trip perimeter, shaped like the screen it is drawn on.
+///
+/// A square `Border.all` gets clipped by the display's rounded mask into four
+/// triangles at the corners. Drawing an `RRect` with the hardware's own radii
+/// keeps the stroke parallel to the glass everywhere.
+///
+/// Layout, from the outside in:
+/// * the RRect is inset by the stroke, the glow and a small safety margin, so
+///   nothing is ever under the physical corner cut;
+/// * a wide translucent stroke gives the inset glow, then a crisp 3.5dp stroke
+///   sits on top, exactly as `.active-trip-screen.glow-*` paints it.
+class ScreenPerimeterPainter extends CustomPainter {
+  final Color color;
+  final ScreenCornerRadii radii;
+
+  /// The crisp stroke, matching the web's `.glow` border.
+  static const double strokeWidth = 3.5;
+
+  /// Kept clear of the glass edge so the screen mask can never bite the stroke.
+  static const double safetyMargin = 1.5;
+
+  /// The soft halo around the crisp stroke.
+  static const double glowSpread = 6.0;
+
+  const ScreenPerimeterPainter({required this.color, required this.radii});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Half the halo plus the stroke plus the margin: the outermost pixel the
+    // glow touches is still inside the display's safe area.
+    final inset = glowSpread + strokeWidth + safetyMargin;
+    final rect = Rect.fromLTWH(
+      inset,
+      inset,
+      (size.width - inset * 2).clamp(0.0, double.infinity),
+      (size.height - inset * 2).clamp(0.0, double.infinity),
+    );
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    // Inset the radii by the same amount: a corner arc that started at the
+    // glass edge would, once the box shrinks, bulge back out past the mask.
+    double corner(double radius) =>
+        radius <= 0 ? 0.0 : (radius - inset).clamp(0.0, double.infinity);
+
+    final rrect = RRect.fromRectAndCorners(
+      rect,
+      topLeft: Radius.circular(corner(radii.topLeft)),
+      topRight: Radius.circular(corner(radii.topRight)),
+      bottomLeft: Radius.circular(corner(radii.bottomLeft)),
+      bottomRight: Radius.circular(corner(radii.bottomRight)),
+    );
+
+    final glow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = glowSpread * 2 + strokeWidth
+      ..color = color.withValues(alpha: 0.16)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, glowSpread);
+    canvas.drawRRect(rrect, glow);
+
+    final crisp = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..color = color;
+    canvas.drawRRect(rrect, crisp);
+  }
+
+  @override
+  bool shouldRepaint(covariant ScreenPerimeterPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radii != radii;
 }
 
 /// `sensor-pill`: a `#1C1E22` rounded pill with an icon and two-line label.

@@ -277,6 +277,83 @@ void main() {
       expect(find.text('нет данных'), findsNothing);
     });
 
+    testWidgets('only a credited trip says «Зачислить в копилку»', (
+      tester,
+    ) async {
+      // The label promises money in the piggy bank. `RECORDED` was stored but
+      // never paid, so it must offer the neutral exit instead.
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"RECORDED",'
+                '"cost_savings_rub":12.5}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Зачислить в копилку'), findsNothing);
+      expect(find.text('На главный экран'), findsOneWidget);
+    });
+
+    testWidgets('a credited trip keeps the «Зачислить в копилку» promise', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _build(
+          _row(
+            status: 'SYNCED',
+            serverResult:
+                '{"session_id":"stored-session","status":"PROCESSED",'
+                '"cost_savings_rub":31.2}',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Зачислить в копилку'), findsOneWidget);
+      expect(find.text('На главный экран'), findsNothing);
+    });
+
+    testWidgets('«Резкие старты» and «Резкие торможения» share a tile height', (
+      tester,
+    ) async {
+      // A one-line label next to a two-line one used to leave a ragged row.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        _build(_row(status: 'SYNCED', serverResult: _encode())),
+      );
+      await tester.pumpAndSettle();
+
+      final first = tester.getRect(find.text('Резкие старты'));
+      final second = tester.getRect(find.text('Резкие торможения'));
+      expect(first.top, second.top, reason: 'same row');
+      // The grid's own cells, not the labels: both must end at the same y.
+      final firstCell = tester.getRect(
+        find
+            .ancestor(of: find.text('Резкие старты'), matching: find.byType(Column))
+            .last,
+      );
+      final secondCell = tester.getRect(
+        find
+            .ancestor(
+              of: find.text('Резкие торможения'),
+              matching: find.byType(Column),
+            )
+            .last,
+      );
+      expect(
+        firstCell.height,
+        secondCell.height,
+        reason: 'equal-height tiles in the top row',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('RECORDED never shows «Выгода сохранена», even with a number', (
       tester,
     ) async {
@@ -336,9 +413,12 @@ void main() {
       );
       // The duration row uses the web's clock format.
       expect(find.text('01:01'), findsOneWidget);
-      expect(find.text('stored-session'), findsOneWidget);
       expect(find.text('Оценка сохранена'), findsNothing);
-      expect(find.text('Зачислить в копилку'), findsOneWidget);
+      // Nothing was credited, so the CTA is an exit, not a promise.
+      expect(find.text('На главный экран'), findsOneWidget);
+      expect(find.text('Зачислить в копилку'), findsNothing);
+      // The raw session UUID used to sit under the button; it is gone.
+      expect(find.text('stored-session'), findsNothing);
     });
 
     testWidgets('PENDING with an engine behind it transitions to the result', (
@@ -420,8 +500,12 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Повторить отправку'), findsOneWidget);
-      expect(find.text('Зачислить в копилку'), findsOneWidget);
+      // A rejected trip was never credited, so the exit says so.
+      expect(find.text('На главный экран'), findsOneWidget);
+      expect(find.text('Зачислить в копилку'), findsNothing);
       expect(find.text('Оценка сохранена'), findsNothing);
+      // The session UUID is no longer printed under the CTA.
+      expect(find.text('stored-session'), findsNothing);
     });
 
     testWidgets('a double-tap on «Повторить отправку» starts one retry only', (
@@ -536,8 +620,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Поездка не найдена'), findsOneWidget);
       expect(find.text('Оценка сохранена'), findsNothing);
-      // No trip, no result: there is nothing to credit, so no CTA is shown.
+      // No trip, no result: there is nothing to credit.
       expect(find.text('Зачислить в копилку'), findsNothing);
+      // But the state is never a dead end — there is always a way back.
+      expect(find.text('На главный экран'), findsOneWidget);
+      expect(find.byKey(const Key('trip-summary-home')), findsOneWidget);
     });
 
     testWidgets('another owner sees no summary for an inaccessible session', (

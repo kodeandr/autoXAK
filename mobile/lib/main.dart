@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -41,16 +40,6 @@ void main() {
     UncontrolledProviderScope(container: container, child: const AutoXAKApp()),
   );
 }
-
-/// `--dart-define=SUMMARY_PREVIEW_SESSION=<session_id>` opens the trip summary
-/// for a stored session on launch, once.
-///
-/// Verification builds use this to capture the summary screen on a real phone
-/// without recording a live trip first. It is a compile-time constant that is
-/// empty in every normal build, so production never sees it.
-const String kSummaryPreviewSession = String.fromEnvironment(
-  'SUMMARY_PREVIEW_SESSION',
-);
 
 class AutoXAKApp extends StatefulWidget {
   const AutoXAKApp({super.key});
@@ -105,26 +94,7 @@ class _AutoXAKAppState extends State<AutoXAKApp> {
       readIsRecording: () =>
           _container.read(recordingSessionProvider).isRecording,
       refreshListenable: _refresh,
-      // Empty in every normal build; only a verification APK sets it, and it
-      // is consumed once so a relaunch behaves like a normal start.
-      initialLocation: _previewLocation,
-      initialExtra: _previewLocation == null ? null : kSummaryPreviewSession,
     );
-  }
-
-  /// The one-shot verification deep-link, resolved synchronously from a marker
-  /// file so `initState` can use it.
-  String? get _previewLocation {
-    if (kSummaryPreviewSession.isEmpty) return null;
-    try {
-      final dir = Directory.systemTemp;
-      final marker = File('${dir.path}/autoxak_preview_used');
-      if (marker.existsSync()) return null;
-      marker.writeAsStringSync('1');
-      return '/trip_summary';
-    } catch (_) {
-      return null;
-    }
   }
 
   /// Follow the owner-scoped engine: a login / logout swaps it, and each new

@@ -280,6 +280,29 @@ void main() {
     expect(find.byType(AppBottomNavBar), findsNothing);
   });
 
+  testWidgets('saving from the tab-bar entry returns to the overview', (
+    tester,
+  ) async {
+    // The bottom tab bar opens the garage with `context.go('/garage')`, so
+    // `/garage` is the *only* route on the stack. A `context.pop()` after
+    // saving would throw there; the overview must come back from state alone.
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    router.go('/garage');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Изменить автомобиль'));
+    await tester.pumpAndSettle();
+    await tapSave(tester);
+
+    expect(find.text('Текущий автомобиль'), findsOneWidget);
+    expect(find.byType(AppBottomNavBar), findsOneWidget);
+    expect(find.text('Из реестра'), findsNothing);
+    // No navigation happened — the overview came back from `setState`.
+    expect(observer.pops, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('«Назад» returns to the overview', (tester) async {
     await openEdit(tester);
 

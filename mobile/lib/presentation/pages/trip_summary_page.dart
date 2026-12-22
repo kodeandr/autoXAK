@@ -104,19 +104,23 @@ class _TripSummaryPageState extends ConsumerState<TripSummaryPage> {
                   ),
                   const SizedBox(height: 14),
                   if (id == null || trip == null)
-                    const _CenteredMessage('Поездка не найдена')
+                    _CenteredMessage('Поездка не найдена', onHome: _goHome)
                   else
                     trip.when(
                       loading: () => const Padding(
                         padding: EdgeInsets.symmetric(vertical: 40),
                         child: Center(child: CircularProgressIndicator()),
                       ),
-                      error: (error, stack) => const _CenteredMessage(
+                      error: (error, stack) => _CenteredMessage(
                         'Не удалось прочитать сохранённую поездку',
+                        onHome: _goHome,
                       ),
                       data: (row) {
                         if (row == null) {
-                          return const _CenteredMessage('Поездка не найдена');
+                          return _CenteredMessage(
+                            'Поездка не найдена',
+                            onHome: _goHome,
+                          );
                         }
                         final result = decodeServerResult(row.serverResult);
                         if (row.status == 'SYNCED' && result != null) {
@@ -246,19 +250,12 @@ class _SyncedResult extends StatelessWidget {
         const SizedBox(height: 18),
         _SmoothnessRow(score: data.smoothScore),
         const SizedBox(height: 18),
+        // Only a trip the server actually credited may say «Зачислить в
+        // копилку»; a RECORDED trip was stored, not paid, so it just leaves.
         LimeButton(
-          label: 'Зачислить в копилку',
+          label: credited ? 'Зачислить в копилку' : 'На главный экран',
           onPressed: onHome,
           buttonKey: const Key('trip-summary-home'),
-        ),
-        const SizedBox(height: 12),
-        SelectableText(
-          fallback.sessionId,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 11,
-            color: AppTheme.colorTextSecondary,
-          ),
         ),
       ],
     );
@@ -403,15 +400,11 @@ class _PendingResult extends StatelessWidget {
               ),
             ),
           ),
-        LimeButton(label: 'Зачислить в копилку', onPressed: onHome),
-        const SizedBox(height: 12),
-        SelectableText(
-          row.sessionId,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 12,
-            color: AppTheme.colorTextSecondary,
-          ),
+        // Nothing has been credited yet, so the only honest label is the exit.
+        LimeButton(
+          label: 'На главный экран',
+          onPressed: onHome,
+          buttonKey: const Key('trip-summary-home'),
         ),
       ],
     );
@@ -490,19 +483,11 @@ class _FailedResult extends StatelessWidget {
               : const Text('Повторить отправку'),
         ),
         const SizedBox(height: 10),
+        // The send failed, so nothing was credited: leaving is the only exit.
         LimeButton(
-          label: 'Зачислить в копилку',
+          label: 'На главный экран',
           onPressed: onHome,
           buttonKey: const Key('trip-summary-home'),
-        ),
-        const SizedBox(height: 12),
-        SelectableText(
-          row.sessionId,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 12,
-            color: AppTheme.colorTextSecondary,
-          ),
         ),
       ],
     );
@@ -672,15 +657,30 @@ class _OfflineBanner extends StatelessWidget {
   );
 }
 
+/// A fallback state, never a dead end: whatever went wrong reading the trip,
+/// there is always a way back to the cockpit.
 class _CenteredMessage extends StatelessWidget {
   final String text;
-  const _CenteredMessage(this.text);
+  final VoidCallback? onHome;
+  const _CenteredMessage(this.text, {this.onHome});
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 48),
-      child: Text(text, textAlign: TextAlign.center),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 32),
+          child: Text(text, textAlign: TextAlign.center),
+        ),
+        if (onHome != null)
+          LimeButton(
+            label: 'На главный экран',
+            onPressed: onHome,
+            buttonKey: const Key('trip-summary-home'),
+          ),
+      ],
     );
   }
 }

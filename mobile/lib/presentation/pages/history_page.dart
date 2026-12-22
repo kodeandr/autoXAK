@@ -596,7 +596,8 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                     child: Text(
                       trip.savingsRub == null
                           ? 'Данные поездки сохранены'
-                          : 'Сэкономлено на топливе\nотносительно лихача',
+                          : 'Расчётная экономия на топливе\n'
+                                'относительно базового лихача',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontSize: 13,

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.os.PowerManager
 import android.os.Build
+import android.view.RoundedCorner
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,6 +16,7 @@ import com.autoxak.mobile.services.RecordingForegroundService
 class MainActivity : FlutterActivity() {
     private val SENSOR_METHOD_CHANNEL = "com.autoxak.mobile/sensors"
     private val SENSOR_EVENT_CHANNEL = "com.autoxak.mobile/sensor_events"
+    private val DISPLAY_METHOD_CHANNEL = "com.autoxak.mobile/display"
 
     private var eventSink: EventChannel.EventSink? = null
 
@@ -86,6 +88,49 @@ class MainActivity : FlutterActivity() {
                     RecordingForegroundService.setEventSink(null)
                 }
             })
+
+        // Read-only display geometry: the physical corner radii of the glass, so
+        // the HUD perimeter can follow the actual screen shape instead of being
+        // clipped into triangles by it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DISPLAY_METHOD_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getScreenCornerRadii" -> result.success(screenCornerRadii())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /// The four hardware corner radii in logical dp.
+    ///
+    /// `RoundedCorner.getRadius()` is the pixel radius of the physical display
+    /// corner; dividing by the display density gives the dp the Flutter layout
+    /// works in. Any corner the platform does not report — API < 31, a
+    /// rectangular panel, a folded/unfolded state change — is `0.0`, which the
+    /// Dart side reads as "this screen has no curve".
+    private fun screenCornerRadii(): Map<String, Double> {
+        val rectangular = mapOf(
+            "topLeft" to 0.0,
+            "topRight" to 0.0,
+            "bottomLeft" to 0.0,
+            "bottomRight" to 0.0
+        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return rectangular
+        val insets = window?.decorView?.rootWindowInsets ?: return rectangular
+        val density = resources.displayMetrics.density
+        if (density <= 0f) return rectangular
+
+        fun radiusOf(position: Int): Double {
+            val corner: RoundedCorner = insets.getRoundedCorner(position) ?: return 0.0
+            return (corner.radius / density).toDouble()
+        }
+
+        return mapOf(
+            "topLeft" to radiusOf(RoundedCorner.POSITION_TOP_LEFT),
+            "topRight" to radiusOf(RoundedCorner.POSITION_TOP_RIGHT),
+            "bottomLeft" to radiusOf(RoundedCorner.POSITION_BOTTOM_LEFT),
+            "bottomRight" to radiusOf(RoundedCorner.POSITION_BOTTOM_RIGHT)
+        )
     }
 
     private fun startRecording(sessionId: String, result: MethodChannel.Result) {

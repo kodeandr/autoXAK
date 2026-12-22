@@ -32,16 +32,9 @@ GoRouter createAppRouter({
   bool Function()? readReauthRequired,
   bool Function()? readIsRecording,
   Listenable? refreshListenable,
-  /// Starts the app somewhere other than `/`. Only a verification build sets
-  /// this (see `kSummaryPreviewSession` in main.dart); normal builds pass null.
-  String? initialLocation,
-  /// The `extra` for [initialLocation] — the trip summary needs its session id.
-  Object? initialExtra,
 }) {
   return GoRouter(
     refreshListenable: refreshListenable,
-    initialLocation: initialLocation,
-    initialExtra: initialExtra,
     routes: [
       GoRoute(path: '/', builder: (context, state) => const DashboardPage()),
       GoRoute(path: '/auth', builder: (context, state) => const AuthPage()),

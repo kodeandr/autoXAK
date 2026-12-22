@@ -200,6 +200,10 @@ class SectionCard extends StatelessWidget {
 
 /// The 2-column × 3-row metric grid (`stats-grid-6`) from the trip summary and
 /// the «Подробнее» modal: `#2A2D34` cells, bold value over a muted label.
+///
+/// Each row is laid out as an `IntrinsicHeight` Row with stretched children, so
+/// a one-line label («Резкие старты») and a two-line one («Резкие торможения»)
+/// share the same tile height instead of leaving a ragged row.
 class TripMetricGrid extends StatelessWidget {
   /// Six `(label, value)` pairs, in reading order.
   final List<(String label, String value)> cells;
@@ -207,25 +211,47 @@ class TripMetricGrid extends StatelessWidget {
 
   const TripMetricGrid({super.key, required this.cells, this.columns = 2});
 
+  static const double _gap = 10;
+
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        const gap = 10.0;
-        final cellWidth =
-            (constraints.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: [
-            for (final cell in cells)
-              SizedBox(
-                width: cellWidth,
-                child: _StatCell(label: cell.$1, value: cell.$2),
-              ),
-          ],
-        );
-      },
+    final rows = <List<(String, String)>>[];
+    for (var i = 0; i < cells.length; i += columns) {
+      rows.add(cells.sublist(i, (i + columns).clamp(0, cells.length)));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var row = 0; row < rows.length; row++) ...[
+          if (row > 0) const SizedBox(height: _gap),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var column = 0; column < rows[row].length; column++) ...[
+                  if (column > 0) const SizedBox(width: _gap),
+                  Expanded(
+                    child: _StatCell(
+                      label: rows[row][column].$1,
+                      value: rows[row][column].$2,
+                    ),
+                  ),
+                ],
+                // A short final row keeps its tiles at one column's width
+                // instead of stretching the odd cell across the whole card.
+                for (
+                  var filler = rows[row].length;
+                  filler < columns;
+                  filler++
+                ) ...[
+                  if (filler > 0) const SizedBox(width: _gap),
+                  const Expanded(child: SizedBox.shrink()),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

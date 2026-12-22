@@ -275,9 +275,18 @@ class _PermissionsSheetState extends ConsumerState<PermissionsSheet>
       ),
       body: _loadingPermissions
           ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
+          // The Scaffold's body sits under the Android system bar; without the
+          // bottom inset the last permission card is covered by ◁ ◯ ▢.
+          : SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  16,
+                  16,
+                  MediaQuery.paddingOf(context).bottom + 24,
+                ),
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
@@ -342,6 +351,7 @@ class _PermissionsSheetState extends ConsumerState<PermissionsSheet>
                 ],
               ),
             ),
+          ),
     );
   }
 
